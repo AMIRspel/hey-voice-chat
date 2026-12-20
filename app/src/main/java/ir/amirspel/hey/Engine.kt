@@ -23,6 +23,8 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
     private var factory:PeerConnectionFactory?=null
     private var pc:PeerConnection?=null
     private var source:AudioSource?=null
+    private val micLock=Any()
+    private var muted=false
     private var track:AudioTrack?=null
     private val pending=ArrayDeque<JSONObject>()
     private val stats=JSONObject()
@@ -76,16 +78,25 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
             val p=f.createPeerConnection(config,this) ?: throw Failure("Could not initialize WebRTC.")
             pc=p
             source=f.createAudioSource(MediaConstraints())
-            track=f.createAudioTrack("voice",source)
+            synchronized(micLock){
+                if(closed)return@queue
+                track=f.createAudioTrack("voice",source)
+                track?.setEnabled(!muted)
+            }
             p.addTrack(track,listOf("hey"))
-            stats.put("mic",1)
+            stats.put("mic",if(muted)0 else 1)
             emit(s.copy(phase=if(s.guest)"connecting" else "waiting"))
             poll()
         }catch(e:Exception){fail((e as? Failure)?.detail?:"Cannot start call. Check internet and the HTTPS server.")}
     }
-    fun mute(value:Boolean)=queue {
-        track?.setEnabled(!value)
-        stats.put("mic",if(value)0 else 1)
+    fun mute(value:Boolean){
+        // Silencing capture must never wait for an HTTP poll.
+        synchronized(micLock){
+            if(closed)return
+            muted=value
+            track?.setEnabled(!value)
+        }
+        queue { stats.put("mic",if(value)0 else 1) }
     }
     private fun describe(offer:Boolean){
         val p=pc!!
@@ -193,7 +204,10 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
     override fun onDataChannel(x:DataChannel){}
     override fun onRenegotiationNeeded(){}
     fun close(){
-        closed=true
+        synchronized(micLock){
+            closed=true
+            track?.setEnabled(false)
+        }
         worker.execute {
             pc?.dispose();track?.dispose();source?.dispose();factory?.dispose()
             runCatching {api("leave")}
