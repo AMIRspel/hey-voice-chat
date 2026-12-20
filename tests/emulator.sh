@@ -50,9 +50,17 @@ adb exec-out screencap -p >checks/home.png
 adb shell input tap 160 534
 sleep 7
 adb exec-out screencap -p >checks/wait.png
-adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "http://127.0.0.1:8123/hey/#$(cat /tmp/room)" -n ir.amirspel.guest/ir.amirspel.hey.MainActivity
-sleep 2
-adb shell input tap 160 534
+# Verify both public URL and package-targeted browser fallback. No Join tap.
+if [ "${API:-30}" = 35 ]; then
+  link="heyvoice://join/$(cat /tmp/room)"
+else
+  link="https://amirspel.ir/hey/?join=$(cat /tmp/room)"
+fi
+adb shell am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$link" -p ir.amirspel.guest
+sleep 9
+test -f /tmp/muted
+adb exec-out screencap -p >checks/joined-muted.png
+adb shell input tap 125 540
 sleep 14
 adb exec-out screencap -p >checks/call.png
 # The live stats and clock keep the UI hierarchy busy. Use the fixed 320x640 test device.

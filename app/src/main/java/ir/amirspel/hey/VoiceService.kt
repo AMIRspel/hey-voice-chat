@@ -87,7 +87,8 @@ class VoiceService: Service() {
             "start" -> if(engine==null) {
                 val guest = i.getStringExtra("invite")
                 session = token()
-                val s = State(guest ?: token(),"starting",guest!=null)
+                localMuted=guest!=null
+                val s = State(guest ?: token(),"starting",guest!=null,muted=localMuted)
                 app.state=s
                 nm.createNotificationChannel(NotificationChannel("voice","Voice calls",NotificationManager.IMPORTANCE_LOW))
                 try {

@@ -24,6 +24,13 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="https" android:host="amirspel.ir" android:path="/hey/"/>
+                <data android:scheme="https" android:host="amirspel.ir" android:path="/hey"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="heyvoice" android:host="join" android:pathPrefix="/"/>
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>

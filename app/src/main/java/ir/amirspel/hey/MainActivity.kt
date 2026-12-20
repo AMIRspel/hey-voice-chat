@@ -18,6 +18,9 @@ import kotlin.math.*
 class MainActivity: Activity() {
     private val app get()=application as Hey
     private var invite:String?=null
+    private var autoJoin=false
+    private var requestingPermission=false
+    private var resumed=false
     private val density get()=resources.displayMetrics.density
     private fun dp(value:Int)=(value*density).roundToInt()
     private lateinit var root:LinearLayout
@@ -209,7 +212,7 @@ class MainActivity: Activity() {
         statsButton=button(R.drawable.ic_stats,"Call quality",paper,true){showStats()}
         head.put(statsButton,44,44)
         head.put(button(R.drawable.ic_help,"Help",paper,true){
-            AlertDialog.Builder(this).setTitle("Quick guide").setMessage("Start a call and allow microphone access. Share the link privately. Only the first friend to join can enter.\n\nOpen an invite in Hey or share the link to Hey from your messaging app. Tap the speaker to change output. Your camera starts off. Tap the camera to send video. Drag your preview to move it. Tap the signal bars to see call quality. Leaving the app turns your camera off. Use the call notification to mute or hang up.").setPositiveButton("Got it",null).show()
+            AlertDialog.Builder(this).setTitle("Quick guide").setMessage("Start a call and allow microphone access. Share the link privately. Only the first friend to join can enter.\n\nOpen the link to join muted, or copy it and tap the paste icon beside Start a call. Tap the microphone to speak. Tap the speaker to change output. Your camera starts off. Tap the camera to send video. Drag your preview to move it. Tap the signal bars to see call quality. Leaving the app turns your camera off. Use the call notification to mute or hang up.").setPositiveButton("Got it",null).show()
         },44,44,0f,7)
         root.put(head)
         topSpace=Space(this);root.put(topSpace,-1,12,1f)
@@ -247,20 +250,49 @@ class MainActivity: Activity() {
         foot.put(ImageView(this).apply{setImageResource(R.drawable.ic_lock)},15,15)
         footer=text("End-to-end encrypted",13,false,dim);foot.put(footer,-2,-2,0f,6)
         root.put(foot)
+        invite=savedInstanceState?.getString("invite")
+        autoJoin=savedInstanceState?.getBoolean("autoJoin")==true
         receive(intent)
         if(Build.VERSION.SDK_INT>=33&&!permission(POST_NOTIFICATIONS)&&!getPreferences(0).getBoolean("askedAtLaunch",false)){
             getPreferences(0).edit().putBoolean("askedAtLaunch",true).apply()
+            requestingPermission=true
             requestPermissions(arrayOf(POST_NOTIFICATIONS),2)
         }
     }
+    override fun onSaveInstanceState(out:Bundle){
+        out.putString("invite",invite)
+        out.putBoolean("autoJoin",autoJoin)
+        super.onSaveInstanceState(out)
+    }
     private fun receive(i:Intent){
-        if(app.state.room.isNotEmpty()||test!=null)return
-        val value=if(i.action==Intent.ACTION_SEND)i.getStringExtra(Intent.EXTRA_TEXT) else i.dataString
-        val link=Regex(Regex.escape(BASE)+"#([a-f0-9]{48})(?![a-f0-9])").find(value.orEmpty())
-        invite=link?.groupValues?.get(1)
-        if(invite!=null)app.state=State()
         intent=Intent(this,MainActivity::class.java)
+        val room=when(i.action){
+            Intent.ACTION_SEND -> Invite.fromText(i.getCharSequenceExtra(Intent.EXTRA_TEXT))
+            Intent.ACTION_VIEW -> Invite.parse(i.data)
+            else -> return
+        }
+        if(room==null){
+            Toast.makeText(this,"Incomplete invitation. Copy the full Hey link.",Toast.LENGTH_LONG).show()
+            return
+        }
+        acceptInvite(room)
+    }
+    private fun acceptInvite(room:String){
+        if(app.state.room.isNotEmpty()||test!=null){
+            if(app.state.room!=room)Toast.makeText(this,"End your current call before joining another.",Toast.LENGTH_LONG).show()
+            return
+        }
+        invite=room
+        autoJoin=true
+        app.state=State()
         render()
+        maybeJoin()
+    }
+    private fun maybeJoin(){
+        if(resumed&&autoJoin&&invite!=null&&!requestingPermission&&app.state.room.isEmpty()&&test==null){
+            autoJoin=false
+            startCall()
+        }
     }
     override fun onNewIntent(i:Intent){super.onNewIntent(i);receive(i)}
     private val clock=object:Runnable{
@@ -272,8 +304,10 @@ class MainActivity: Activity() {
         volumeControlStream=android.media.AudioManager.STREAM_VOICE_CALL
         app.update={render()}
         clock.run()
+        resumed=true
+        maybeJoin()
     }
-    override fun onPause(){handler.removeCallbacks(clock);app.update=null;super.onPause()}
+    override fun onPause(){resumed=false;handler.removeCallbacks(clock);app.update=null;super.onPause()}
     override fun onStop(){
         endTest()
         panel?.dismiss()
@@ -282,7 +316,9 @@ class MainActivity: Activity() {
         super.onStop()
     }
     private fun startCall(){
+        if(requestingPermission||app.state.room.isNotEmpty()||test!=null)return
         if(!permission(RECORD_AUDIO)){
+            requestingPermission=true
             requestPermissions(arrayOf(RECORD_AUDIO),1)
             return
         }
@@ -291,6 +327,8 @@ class MainActivity: Activity() {
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
+        if(code==1||code==2)requestingPermission=false
+        if(code==2)maybeJoin()
         if(code==5&&requestingTest)beginTest()
         if(code==4&&pendingCamera!=null&&pendingCamera===camera){
             if(permission(CAMERA))camera?.start()
@@ -298,7 +336,7 @@ class MainActivity: Activity() {
             pendingCamera=null
         }
         if(code==1){
-            if(permission(RECORD_AUDIO))startCall()
+            if(permission(RECORD_AUDIO)){ if(invite!=null){autoJoin=true;maybeJoin()}else startCall() }
             else Toast.makeText(this,"Allow microphone access in Settings to call.",Toast.LENGTH_LONG).show()
         }
     }
@@ -315,7 +353,7 @@ class MainActivity: Activity() {
             "connecting" -> (if(s.since>0)"Reconnecting…" else "Connecting…") to "Checking the audio route…"
             "live" -> String.format(Locale.US,"%02d:%02d",elapsed/60,elapsed%60) to when{
                 s.held -> "On hold"
-                s.muted -> "You’re muted"
+                s.muted -> "Muted · Tap the mic to speak"
                 s.other.optInt("mic",1)==0 -> "Friend muted"
                 else -> "Connected"
             }
@@ -359,12 +397,18 @@ class MainActivity: Activity() {
         nav.removeAllViews()
         if(!active){
             val action=if(invite!=null)"Join call" else if(s.phase=="ended")"New call" else "Start a call"
-            nav.put(button(R.drawable.ic_phone,action,ink,wide=true){startCall()},-1,68)
+            nav.put(button(R.drawable.ic_phone,action,ink,wide=true){startCall()},0,68,1f)
+            if(invite==null)nav.put(button(R.drawable.ic_copy,"Paste invite",paper,true){
+                val clip=getSystemService(ClipboardManager::class.java).primaryClip
+                val room=Invite.fromText(clip?.getItemAt(0)?.text)
+                if(room!=null)acceptInvite(room)
+                else Toast.makeText(this,"Copy a Hey invite link first.",Toast.LENGTH_LONG).show()
+            },52,52,0f,10)
         }else{
             val gap=((min(cfg.screenWidthDp-32,460)-16-4*54)/5).coerceIn(5,24)
             val size=if(cfg.screenWidthDp<320)46 else 54
             if(s.phase=="waiting"){
-                val url=BASE+"#"+s.room
+                val url=Invite.url(s.room)
                 nav.put(button(R.drawable.ic_copy,"Copy link"){
                     getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Hey",url))
                     Toast.makeText(this,"Link copied",Toast.LENGTH_SHORT).show()

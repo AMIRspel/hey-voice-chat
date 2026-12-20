@@ -63,11 +63,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="v1.4.${GITHUB_RUN_NUMBER}"
+          tag="v1.5.${GITHUB_RUN_NUMBER}"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" Hey-*.apk --clobber
           else
             gh release create "$tag" Hey-*.apk --target "$GITHUB_SHA" \
-              --title "Hey 1.4.$GITHUB_RUN_NUMBER" \
-              --notes "Android Telecom integration, ongoing call notifications and background audio improvements. Update both phones. Install one APK on Android 8 or later. Choose arm64-v8a for 64-bit ARM, armeabi-v7a for 32-bit ARM, or Universal if unsure."
+              --title "Hey 1.5.$GITHUB_RUN_NUMBER" \
+              --notes "Open private invites directly, join muted, or paste a link into Hey. Update both phones. Install one APK on Android 8 or later. Choose arm64-v8a for 64-bit ARM, armeabi-v7a for 32-bit ARM, or Universal if unsure."
           fi

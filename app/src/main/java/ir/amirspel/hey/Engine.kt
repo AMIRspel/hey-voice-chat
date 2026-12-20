@@ -29,7 +29,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     private var pc:PeerConnection?=null
     private var source:AudioSource?=null
     private val micLock=Any()
-    private var muted=false
+    private var muted=s.muted
     private var track:AudioTrack?=null
     private val pending=ArrayDeque<JSONObject>()
     private val stats=JSONObject()
