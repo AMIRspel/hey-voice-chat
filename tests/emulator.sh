@@ -26,6 +26,8 @@ gradle assembleDebug
 timeout 60 adb wait-for-device
 for i in {1..60}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
 trap 'adb logcat -d >checks/android.log; adb exec-out screencap -p >checks/last.png' EXIT
+adb shell wm size 320x640
+adb shell wm density 160
 adb shell input keyevent 82
 adb reverse tcp:8123 tcp:8123
 adb install -g /tmp/host.apk
@@ -56,7 +58,14 @@ sleep 2
 tap "Join call"
 sleep 14
 adb exec-out screencap -p >checks/call.png
-tap Mute
-grep -q Connected checks/ui.xml
-sleep 2
-tap "End call"
+# The live stats and clock keep the UI hierarchy busy. Use the fixed 320x640 test device.
+adb shell input tap 117 537
+sleep 5
+adb exec-out screencap -p >checks/muted.png
+adb shell input tap 191 537
+sleep 6
+adb exec-out screencap -p >checks/ended.png
+adb shell uiautomator dump /sdcard/ended.xml
+adb pull /sdcard/ended.xml checks/ended.xml
+grep -q 'Call ended' checks/ended.xml
+grep -q '\[410\]' checks/server.log
