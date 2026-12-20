@@ -6,9 +6,9 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.*
-import android.net.Uri
+
 import android.os.*
-import org.webrtc.SurfaceViewRenderer
+
 import android.view.*
 import android.widget.*
 import com.caverock.androidsvg.SVG
@@ -20,25 +20,16 @@ class MainActivity: Activity() {
     private var invite:String?=null
     private val density get()=resources.displayMetrics.density
     private fun dp(value:Int)=(value*density).roundToInt()
-    private val ink=0xff1b1917.toInt()
-    private val cream=0xfffff9ed.toInt()
-    private val paper=0xfffffdf7.toInt()
-    private val red=0xffff643e.toInt()
-    private val lilac=0xffbba4ff.toInt()
-    private val yellow=0xffffdf65.toInt()
-    private val dim=0xff605950.toInt()
     private lateinit var root:LinearLayout
     private lateinit var art:FrameLayout
     private lateinit var title:TextView
     private lateinit var info:TextView
     private lateinit var nav:LinearLayout
-    private lateinit var table:LinearLayout
     private lateinit var accents:CallArt
     private lateinit var stage:FrameLayout
     private lateinit var screens:FrameLayout
-    private var local:SurfaceViewRenderer?=null
-    private var remote:SurfaceViewRenderer?=null
-    private var permissionRoom:String?=null
+    private var local:VideoTile?=null
+    private var remote:VideoTile?=null
     private val handler=Handler(Looper.getMainLooper())
     private var layoutKey=""
     private fun box(horizontal:Boolean=false)=LinearLayout(this).apply{
@@ -52,91 +43,175 @@ class MainActivity: Activity() {
         text=label;textSize=size.toFloat();setTextColor(color);gravity=Gravity.CENTER
         if(bold)typeface=Typeface.create("sans-serif",Typeface.BOLD)
     }
-    private fun shape(fill:Int,r:Int=60)=GradientDrawable().apply {
-        setColor(fill);setStroke(dp(2),ink);cornerRadius=dp(r).toFloat()
+    private var test:SelfTest?=null
+    private var requestingTest=false
+    private var pendingCamera:Camera?=null
+    private val camera get()=test?.camera?:VoiceService.current?.camera
+    private lateinit var statsButton:View
+    private lateinit var brand:TextView
+    private lateinit var footer:TextView
+    private lateinit var foot:LinearLayout
+    private lateinit var topSpace:View
+    private lateinit var bottomSpace:View
+    private var panel:Dialog?=null
+    private var refreshPanel:((State)->Unit)?=null
+    private var videoKey=""
+    private val cream=0xfffaf8ff.toInt()
+    private val dim=0xff696779.toInt()
+    private val ink=0xff211f30.toInt()
+    private val paper=Color.WHITE
+    private val lilac=0xffd8cdff.toInt()
+    private val yellow=0xffffdd82.toInt()
+    private val red=0xffff594b.toInt()
+    private fun shape(fill:Int,r:Int=60,border:Int=0)=GradientDrawable().apply {
+        setColor(fill);cornerRadius=dp(r).toFloat()
+        if(border!=0)setStroke(dp(2),border)
     }
     private fun button(icon:Int,label:String,fill:Int=paper,header:Boolean=false,wide:Boolean=false,action:()->Unit):View {
         val b=box(true)
+        val fg=if(fill==ink||fill==red)Color.WHITE else ink
         b.contentDescription=label
-        b.background=shape(fill)
-        b.put(ImageView(this).apply{setImageResource(icon)},if(header)21 else 25,if(header)21 else 25)
-        if(wide)b.put(text(label,19,true),-2,-2,0f,12)
+        b.background=RippleDrawable(android.content.res.ColorStateList.valueOf(0x291e153b),shape(fill),null)
+        val size=if(header)21 else 24
+        b.put(ImageView(this).apply{setImageResource(icon);setColorFilter(fg)},size,size)
+        if(wide)b.put(text(label,18,true,fg),-2,-2,0f,10)
         b.setOnClickListener{action()}
         b.isFocusable=true
-        if(header)return b
-        return FrameLayout(this).apply{
-            background=shape(ink)
-            addView(b,FrameLayout.LayoutParams(-1,-1).apply{bottomMargin=dp(4)})
-        }
+        b.elevation=if(wide)dp(5).toFloat() else 0f
+        return b
     }
-    private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
+    private fun askTest(){
+        if(app.state.room.isNotEmpty()||test!=null)return
+        AlertDialog.Builder(this).setTitle("Test call").setMessage("Check your camera and hear your voice in 3-second clips. Nothing leaves this phone. Headphones recommended.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Start test"){_,_->
+                requestingTest=true
+                val missing=listOf(RECORD_AUDIO,CAMERA).filterNot{permission(it)}
+                if(missing.isEmpty())beginTest() else requestPermissions(missing.toTypedArray(),5)
+            }.show()
+    }
+    private fun beginTest(){
+        requestingTest=false
+        if(!permission(RECORD_AUDIO)){
+            Toast.makeText(this,"Allow microphone access to test your voice.",Toast.LENGTH_LONG).show()
+            return
+        }
+        if(test!=null||app.state.room.isNotEmpty())return
+        invite=null
+        val self=SelfTest(app){if(test!=null)render()}
+        test=self
+        self.begin()
+        if(permission(CAMERA))self.camera.start()
+        render()
+    }
+    private fun endTest(){
+        val self=test?:return
+        test=null
+        clearScreens()
+        self.close()
+        layoutKey=""
+        render()
+    }
+    override fun onBackPressed(){
+        if(test!=null)endTest() else super.onBackPressed()
+    }
     private fun toggleCamera(){
-        val cam=VoiceService.current?.camera?:return
+        val cam=camera?:return
         if(cam.enabled)cam.stop()
         else if(permission(CAMERA))cam.start()
-        else {
-            permissionRoom=app.state.room
-            requestPermissions(arrayOf(CAMERA),4)
-        }
+        else {pendingCamera=cam;requestPermissions(arrayOf(CAMERA),4)}
     }
     private fun clearScreens(){
         app.local.attach(null);app.remote.attach(null)
         local?.release();remote?.release()
         local=null;remote=null
         screens.removeAllViews()
+        videoKey=""
     }
     private fun video(mine:Boolean,theirs:Boolean){
         screens.visibility=if(mine||theirs)View.VISIBLE else View.GONE
-        if(!mine&&!theirs){clearScreens();return}
-        fun surface()=SurfaceViewRenderer(this).apply{
-            init(app.egl.eglBaseContext,null)
-            setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FIT)
-        }
-        if(remote==null){
-            remote=surface()
+        if(!mine&&!theirs){if(videoKey.isNotEmpty())clearScreens();return}
+        val key="$mine-$theirs"
+        if(key==videoKey){local?.mirror(camera?.front==true);return}
+        clearScreens()
+        videoKey=key
+        if(theirs){
+            remote=VideoTile(app)
             screens.addView(remote,FrameLayout.LayoutParams(-1,-1))
-            local=surface().apply{setZOrderMediaOverlay(true)}
-            screens.addView(local)
-            val flip=button(R.drawable.ic_flip,"Switch camera",paper,true){VoiceService.current?.camera?.flip()}
-            screens.addView(flip,FrameLayout.LayoutParams(dp(42),dp(42),Gravity.START or Gravity.BOTTOM))
+            app.remote.attach(remote)
         }
-        remote?.visibility=if(theirs)View.VISIBLE else View.GONE
-        local?.visibility=if(mine)View.VISIBLE else View.GONE
-        local?.layoutParams=if(theirs)FrameLayout.LayoutParams(dp(80),dp(108),Gravity.END or Gravity.TOP) else FrameLayout.LayoutParams(-1,-1)
-        local?.setMirror(VoiceService.current?.camera?.front==true)
-        screens.getChildAt(2).visibility=if(mine)View.VISIBLE else View.GONE
-        app.local.attach(if(mine)local else null)
-        app.remote.attach(if(theirs)remote else null)
+        if(mine){
+            val tile=VideoTile(app)
+            local=tile
+            tile.mirror(camera?.front==true)
+            if(!theirs)screens.addView(tile,FrameLayout.LayoutParams(-1,-1))
+            else {
+                val pip=FrameLayout(this).apply{
+                    background=shape(paper,20);clipToOutline=true;elevation=dp(4).toFloat()
+                }
+                tile.background=null
+                val clip=FrameLayout(this).apply{background=shape(ink,18);clipToOutline=true}
+                clip.addView(tile)
+                pip.addView(clip,FrameLayout.LayoutParams(-1,-1).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})
+                val w=(resources.configuration.screenWidthDp/4).coerceIn(72,112)
+                screens.addView(pip,FrameLayout.LayoutParams(dp(w),dp(w*4/3),Gravity.END or Gravity.TOP).apply{
+                    topMargin=dp(16);marginEnd=dp(16)
+                })
+                var dx=0f;var dy=0f
+                pip.setOnTouchListener { v,e->
+                    when(e.actionMasked){
+                        MotionEvent.ACTION_DOWN->{v.parent.requestDisallowInterceptTouchEvent(true);dx=v.x-e.rawX;dy=v.y-e.rawY}
+                        MotionEvent.ACTION_MOVE->{
+                            v.x=(dx+e.rawX).coerceIn(dp(8).toFloat(),max(dp(8),screens.width-v.width-dp(8)).toFloat())
+                            v.y=(dy+e.rawY).coerceIn(dp(8).toFloat(),max(dp(8),screens.height-v.height-dp(8)).toFloat())
+                        }
+                        else->v.parent.requestDisallowInterceptTouchEvent(false)
+                    }
+                    true
+                }
+            }
+            app.local.attach(tile)
+        }
+        val shade=View(this).apply{background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(0,0x990e0b1c.toInt()))}
+        screens.addView(shade,FrameLayout.LayoutParams(-1,dp(88),Gravity.BOTTOM))
+        val caption=if(test!=null)"Local preview" else if(theirs)"Friend" else "You"
+        screens.addView(text(caption,16,true,paper),FrameLayout.LayoutParams(-2,-2,Gravity.START or Gravity.BOTTOM).apply{marginStart=dp(20);bottomMargin=dp(20)})
+        if(mine)screens.addView(button(R.drawable.ic_flip,"Switch camera",paper,true){camera?.flip()},
+            FrameLayout.LayoutParams(dp(44),dp(44),Gravity.END or Gravity.BOTTOM).apply{marginEnd=dp(14);bottomMargin=dp(12)})
+        screens.alpha=0f;screens.animate().alpha(1f).setDuration(200).start()
     }
+    private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         window.statusBarColor=cream;window.navigationBarColor=cream
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        val tile=Bitmap.createBitmap(dp(18),dp(18),Bitmap.Config.ARGB_8888)
-        tile.eraseColor(cream)
-        Canvas(tile).drawCircle(dp(9).toFloat(),dp(9).toFloat(),density*.8f,Paint(1).apply{color=0x19523c1e})
         val scroll=ScrollView(this).apply{
             isFillViewport=true
-            background=BitmapDrawable(resources,tile).apply{setTileModeXY(Shader.TileMode.REPEAT,Shader.TileMode.REPEAT)}
+            background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(cream,0xffeeeaff.toInt(),cream))
             setOnApplyWindowInsetsListener { v,insets ->
                 v.setPadding(0,insets.systemWindowInsetTop,0,insets.systemWindowInsetBottom)
                 insets
             }
         }
         root=box()
-        val margin=dp(max(24,(resources.configuration.screenWidthDp-432)/2))
-        root.setPadding(margin,dp(24),margin,dp(26))
+        val margin=dp(max(16,(resources.configuration.screenWidthDp-460)/2))
+        root.setPadding(margin,dp(14),margin,dp(20))
         scroll.addView(root,FrameLayout.LayoutParams(-1,-2))
         setContentView(scroll)
         val head=box(true)
-        head.put(ImageView(this).apply{setImageResource(R.drawable.logo)},38,38)
-        head.put(text("Hey",26,true).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;letterSpacing=-.055f},0,-2,1f,7)
-
-        head.put(button(R.drawable.ic_help,"Help",cream,true){
-            AlertDialog.Builder(this).setTitle("Quick guide").setMessage("Start a call and allow microphone access. Share the link privately. Only the first friend to join can enter.\n\nOpen an invite in Hey or share the link to Hey from your messaging app. Tap the speaker to change output. Tap the camera to send video. Leaving the app turns your camera off. Use the call notification to mute or hang up.").setPositiveButton("Got it",null).show()
+        head.put(ImageView(this).apply{
+            setImageResource(R.drawable.logo)
+            contentDescription="Hey"
+            setOnLongClickListener { askTest();true }
+        },44,44)
+        brand=text("Hey",27,true).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;letterSpacing=-.045f}
+        head.put(brand,0,-2,1f,8)
+        statsButton=button(R.drawable.ic_stats,"Call quality",paper,true){showStats()}
+        head.put(statsButton,44,44)
+        head.put(button(R.drawable.ic_help,"Help",paper,true){
+            AlertDialog.Builder(this).setTitle("Quick guide").setMessage("Start a call and allow microphone access. Share the link privately. Only the first friend to join can enter.\n\nOpen an invite in Hey or share the link to Hey from your messaging app. Tap the speaker to change output. Your camera starts off. Tap the camera to send video. Drag your preview to move it. Tap the signal bars to see call quality. Leaving the app turns your camera off. Use the call notification to mute or hang up.").setPositiveButton("Got it",null).show()
         },44,44,0f,7)
         root.put(head)
-        root.put(Space(this),-1,12,1f)
+        topSpace=Space(this);root.put(topSpace,-1,12,1f)
         art=FrameLayout(this)
         listOf(R.raw.leftbolt,R.raw.mobile,R.raw.sparks).forEachIndexed { index,id ->
             val image=object:View(this){
@@ -157,19 +232,19 @@ class MainActivity: Activity() {
         accents=CallArt(this)
         stage.addView(accents)
         root.put(stage)
-        screens=FrameLayout(this).apply{visibility=View.GONE;setBackgroundColor(ink)}
+        screens=FrameLayout(this).apply{visibility=View.GONE;background=shape(ink,30);clipToOutline=true}
         root.put(screens,-1,(resources.configuration.screenHeightDp*0.32f).toInt().coerceIn(150,320))
-        table=box(true);root.put(table);setupMetrics()
+
         title=text("",46,true).apply{letterSpacing=-.055f;typeface=Typeface.create("sans-serif-black",Typeface.NORMAL)}
         root.put(title)
         info=text("",17,false,dim).apply{setLineSpacing(0f,1.15f)}
         root.put(info)
-        root.put(Space(this),-1,24,1f)
+        bottomSpace=Space(this);root.put(bottomSpace,-1,24,1f)
         nav=box(true);root.put(nav)
-        val foot=box(true)
-        foot.setPadding(0,dp(24),0,0)
+        foot=box(true)
+        foot.setPadding(0,dp(18),0,0)
         foot.put(ImageView(this).apply{setImageResource(R.drawable.ic_lock)},15,15)
-        foot.put(text("End-to-end encrypted",13,false,dim),-2,-2,0f,6)
+        footer=text("End-to-end encrypted",13,false,dim);foot.put(footer,-2,-2,0f,6)
         root.put(foot)
         receive(intent)
         if(Build.VERSION.SDK_INT>=33&&!permission(POST_NOTIFICATIONS)&&!getPreferences(0).getBoolean("askedAtLaunch",false)){
@@ -178,7 +253,7 @@ class MainActivity: Activity() {
         }
     }
     private fun receive(i:Intent){
-        if(app.state.room.isNotEmpty())return
+        if(app.state.room.isNotEmpty()||test!=null)return
         val value=if(i.action==Intent.ACTION_SEND)i.getStringExtra(Intent.EXTRA_TEXT) else i.dataString
         val link=Regex(Regex.escape(BASE)+"#([a-f0-9]{48})(?![a-f0-9])").find(value.orEmpty())
         invite=link?.groupValues?.get(1)
@@ -199,6 +274,8 @@ class MainActivity: Activity() {
     }
     override fun onPause(){handler.removeCallbacks(clock);app.update=null;super.onPause()}
     override fun onStop(){
+        endTest()
+        panel?.dismiss()
         VoiceService.current?.camera?.stop()
         clearScreens()
         super.onStop()
@@ -213,10 +290,11 @@ class MainActivity: Activity() {
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
-        if(code==4&&permissionRoom==app.state.room){
-            if(permission(CAMERA))VoiceService.current?.camera?.start()
+        if(code==5&&requestingTest)beginTest()
+        if(code==4&&pendingCamera!=null&&pendingCamera===camera){
+            if(permission(CAMERA))camera?.start()
             else Toast.makeText(this,"Camera permission denied. Voice is still on.",Toast.LENGTH_SHORT).show()
-            permissionRoom=null
+            pendingCamera=null
         }
         if(code==1){
             if(permission(RECORD_AUDIO))startCall()
@@ -225,7 +303,10 @@ class MainActivity: Activity() {
     }
     private fun render(){
         val s=app.state
-        val live=s.phase=="connecting"||s.phase=="live"
+        val self=test
+        val testing=self!=null
+        val live=testing||s.phase=="connecting"||s.phase=="live"
+        val muted=self?.muted?:s.muted
         val elapsed=(SystemClock.elapsedRealtime()-s.since)/1000
         val label=when(s.phase){
             "waiting" -> "You’re ready." to "Share your link with a friend."
@@ -239,117 +320,133 @@ class MainActivity: Activity() {
             "ended" -> (if(s.issue.isEmpty())"Call ended" else "Call failed") to ""
             else -> if(invite!=null)"You’re invited." to "Join a private voice call." else "Just us two." to "Start a private voice call and share\nthe link with a friend."
         }
-        title.text=label.first;info.text=s.issue.ifEmpty{label.second}
-        if(live)metrics(s)
-        val svc=VoiceService.current
-        val enabled=svc?.speaker==true
-        val mine=live&&svc?.camera?.enabled==true
-        val theirs=live&&s.remoteVideo
-        val front=svc?.camera?.front
-        val key="${s.phase}:$enabled:${s.muted}:$invite:$mine:$theirs:$front"
+        title.text=if(testing)"Test call" else label.first
+        info.text=if(self!=null){if(muted)"Microphone muted" else self.status} else s.issue.ifEmpty{label.second}
+        if(!live||testing)panel?.dismiss() else refreshPanel?.invoke(s)
+        val enabled=getSystemService(android.media.AudioManager::class.java).loud()
+        val mine=live&&camera?.enabled==true
+        val theirs=live&&!testing&&s.remoteVideo
+        val front=camera?.front
+        val key="${s.phase}:$enabled:$muted:$invite:$mine:$theirs:$front:$testing"
         if(layoutKey==key)return
         layoutKey=key
         val cfg=resources.configuration
-        video(mine,theirs)
-        val width=if(live)min(184,cfg.screenHeightDp*24/100) else minOf(432,cfg.screenWidthDp-48,cfg.screenHeightDp/2)
+        statsButton.visibility=if(live&&!testing)View.VISIBLE else View.GONE
+        brand.text=if(testing)"Hey · Test" else "Hey"
+        brand.textSize=if(testing)21f else 27f
+        footer.text=if(testing)"Private · On this device" else "End-to-end encrypted"
+        val showing=mine||theirs
+        val height=cfg.screenHeightDp
+        val width=if(live)min(205,height*29/100) else minOf(385,cfg.screenWidthDp-52,height*47/100)
         art.layoutParams=FrameLayout.LayoutParams(dp(width),dp(width*254/360),Gravity.CENTER)
-        stage.layoutParams=LinearLayout.LayoutParams(-1,dp(if(live)width*254/360+16 else width*254/360))
-        stage.visibility=if(mine||theirs)View.GONE else View.VISIBLE
+        stage.layoutParams=LinearLayout.LayoutParams(-1,dp(if(live)width*254/360+32 else width*254/360+14))
+        stage.visibility=if(showing)View.GONE else View.VISIBLE
         accents.visibility=if(live)View.VISIBLE else View.GONE
-        accents.quiet=s.muted
-        table.visibility=if(live)View.VISIBLE else View.GONE
-        title.textSize=if(live)36f else min(56f,cfg.screenWidthDp*.12f)
-        title.setPadding(0,dp(if(live)15 else 24),0,dp(if(live)4 else 10))
+        accents.quiet=muted
+        topSpace.layoutParams=LinearLayout.LayoutParams(-1,dp(12),if(showing)0f else 1f)
+        bottomSpace.layoutParams=LinearLayout.LayoutParams(-1,dp(18),if(showing)0f else 1f)
+        screens.layoutParams=LinearLayout.LayoutParams(-1,dp(155),1f)
+        video(mine,theirs)
+        title.textSize=if(showing)26f else if(live)40f else min(48f,cfg.screenWidthDp*.12f)
+        title.setPadding(0,dp(if(showing)10 else 20),0,dp(if(showing)1 else 7))
+        info.textSize=if(live)15f else 17f
+        val active=s.room.isNotEmpty()||testing
+        nav.background=if(active)shape(ink,44) else null
+        val pad=if(active)dp(8) else 0
+        nav.setPadding(pad,pad,pad,pad)
         nav.removeAllViews()
-        if(s.room.isEmpty()){
+        if(!active){
             val action=if(invite!=null)"Join call" else if(s.phase=="ended")"New call" else "Start a call"
-            nav.put(button(R.drawable.ic_phone,action,red,wide=true){startCall()},-1,68)
+            nav.put(button(R.drawable.ic_phone,action,ink,wide=true){startCall()},-1,68)
         }else{
-            val gap=if(cfg.screenWidthDp<350)6 else 12
+            val gap=((min(cfg.screenWidthDp-32,460)-16-4*54)/5).coerceIn(5,24)
+            val size=if(cfg.screenWidthDp<320)46 else 54
             if(s.phase=="waiting"){
                 val url=BASE+"#"+s.room
                 nav.put(button(R.drawable.ic_copy,"Copy link"){
                     getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Hey",url))
                     Toast.makeText(this,"Link copied",Toast.LENGTH_SHORT).show()
-                },58,62)
+                },size,size)
                 nav.put(button(R.drawable.ic_share,"Share link",lilac){
                     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url),"Share link"))
-                },58,62,0f,gap)
+                },size,size,0f,gap)
             }
             if(live)nav.put(button(R.drawable.ic_speaker,if(enabled)"Use earpiece" else "Use speaker",if(enabled)yellow else paper){
-                VoiceService.current?.route()
-            },58,62)
-            nav.put(button(if(s.muted)R.drawable.ic_muted else R.drawable.ic_mic,if(s.muted)"Unmute" else "Mute",if(s.muted)yellow else paper){
-                VoiceService.current?.command("toggle")
-            },58,62,0f,if(nav.childCount>0)gap else 0)
+                changeRoute();handler.postDelayed({render()},300)
+            },size,size)
+            nav.put(button(if(muted)R.drawable.ic_muted else R.drawable.ic_mic,if(muted)"Unmute" else "Mute",if(muted)yellow else paper){
+                if(self!=null){self.muted=!self.muted;render()} else VoiceService.current?.command("toggle")
+            },size,size,0f,if(nav.childCount>0)gap else 0)
             if(live)nav.put(button(R.drawable.ic_video,if(mine)"Stop video" else "Start video",if(mine)lilac else paper){
                 toggleCamera()
-            },58,62,0f,gap)
-            nav.put(button(R.drawable.ic_end,"End call",red){VoiceService.current?.command("end")},78,62,0f,gap)
+            },size,size,0f,gap)
+            nav.put(button(R.drawable.ic_end,"End call",red){if(testing)endTest() else VoiceService.current?.command("end")},size,size,0f,gap)
         }
     }
-    private var expanded=false
-    private inner class Meter(val name:String, tint:Int) {
-        val card=box().apply{
-            background=shape(tint,18)
-            setPadding(dp(6),dp(8),dp(6),dp(8))
-            isFocusable=true
-            setOnClickListener {
-                expanded=!expanded
-                metrics(app.state)
-            }
+    private fun showStats(){
+        val dialog=Dialog(this)
+        panel=dialog
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val content=box().apply{
+            setPadding(dp(20),dp(14),dp(20),dp(30))
+            background=shape(cream,28)
         }
-        val ping=text("—",21,true)
-        val rate=text("",12,false,dim)
-        val details=text("",12,false,dim)
-        val bars=List(3){View(this@MainActivity)}
-        init {
-            val head=box(true)
-            val signal=box(true).apply { gravity=Gravity.BOTTOM }
-            bars.forEachIndexed{i,v->signal.put(v,3,5+i*4,0f,2)}
-            head.put(signal,-2,-2)
-            head.put(text(name,13,true),-2,-2,0f,6)
-            card.put(head)
-            card.put(ping)
-            card.put(rate)
-            card.put(details)
+        content.put(View(this).apply{background=shape(0xffcfccdb.toInt())},36,4)
+        val heading=box(true)
+        heading.put(text("Call quality",23,true).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL},0,60,1f)
+        heading.put(text("Done",15,true,0xff5d43be.toInt()).apply{setOnClickListener{dialog.dismiss()}},56,48)
+        content.put(heading)
+        val cards=box(true)
+        val labels=mutableListOf<TextView>()
+        val pings=mutableListOf<TextView>()
+        for(i in 0..1){
+            val card=box().apply{background=shape(if(i==0)lilac else yellow,20);setPadding(dp(6),dp(12),dp(6),dp(12))}
+            card.put(text(if(i==0)"You" else "Friend",14,true))
+            val ping=text("",23,true)
+            pings.add(ping);card.put(ping,-1,36)
+            val label=text("",13,false)
+            labels.add(label);card.put(label)
+            cards.put(card,0,-2,1f,if(i==0)0 else 10)
         }
-        fun refresh(data:org.json.JSONObject){
-            val ms=data.optInt("rtt",-1)
-            val loss=data.optDouble("loss")
-            val level=when{
-                ms<0 -> 0
-                ms>=300||loss>=3 -> 1
-                ms>=150||loss>=1 -> 2
-                else -> 3
-            }
-            bars.forEachIndexed { index,bar ->
-                bar.setBackgroundColor(when{
-                    index>=level -> 0x301b1917
-                    level==1 -> 0xffb32412.toInt()
-                    else -> ink
-                })
-            }
-            ping.text=if(ms<0)"—" else "$ms ms"
-            ping.setTextColor(if(level==1)0xffa02111.toInt() else ink)
-            fun value(k:String)=data.optString(k,"—")
-            rate.text="↑ ${value("up")}   ↓ ${value("down")} kbps"
-            details.visibility=if(expanded)View.VISIBLE else View.GONE
-            details.text="Host ${value("ping")} ms\nLoss ${value("loss")}%"
-            card.contentDescription="$name, call ping ${ping.text}, send ${value("up")}, receive ${value("down")} kbps. "+
-                if(expanded)"${details.text}. Hide details" else "Show details"
+        content.put(cards)
+        content.put(Space(this),-1,12)
+        val fields=listOf(Triple("Host ping","ping","ms"),Triple("Sending","up","kbps"),Triple("Receiving","down","kbps"),Triple("Packet loss","loss","%"))
+        val cells=fields.map{ (name,_,_)->
+            val row=box(true)
+            row.put(text(name,13,false,dim).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL},0,42,1.3f)
+            val values=List(2){text("—",13,true).also{row.put(it,0,42,1f)}}
+            content.put(row)
+            content.put(View(this).apply{setBackgroundColor(0x14171037)},-1,1)
+            values
         }
-    }
-    private lateinit var you:Meter
-    private lateinit var friend:Meter
-    private fun setupMetrics(){
-        you=Meter("You",0xffffedac.toInt())
-        friend=Meter("Friend",0xffe6dcff.toInt())
-        table.put(you.card,0,-2,1f)
-        table.put(friend.card,0,-2,1f,10)
-    }
-    private fun metrics(s:State){
-        you.refresh(s.mine)
-        friend.refresh(s.other)
+        val hint=text("",13,false,dim).apply{setPadding(0,dp(14),0,0)}
+        content.put(hint)
+        refreshPanel={ s->
+            listOf(s.mine,s.other).forEachIndexed{i,d->
+                val ms=d.optInt("rtt",-1)
+                pings[i].text=if(ms<0)"—" else "$ms ms"
+                labels[i].text=when{
+                    ms<0 -> "Waiting…"
+                    d.optDouble("loss")>=3 -> "Audio loss"
+                    ms>=300 -> "High delay"
+                    ms>=150 -> "Fair"
+                    else -> "Good"
+                }
+                fields.forEachIndexed{j,(_,key,unit)->
+                    cells[j][i].text=if(d.has(key))d.optString(key)+" "+unit else "—"
+                }
+            }
+            hint.text="Live call ping and audio traffic"
+        }
+        refreshPanel?.invoke(app.state)
+        dialog.setContentView(ScrollView(this).apply{addView(content)})
+        dialog.setOnDismissListener{panel=null;refreshPanel=null}
+        dialog.window?.apply{
+            setGravity(Gravity.BOTTOM)
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(.42f)
+        }
+        dialog.show()
+        dialog.window?.setLayout(min(resources.displayMetrics.widthPixels-dp(16),dp(460)),-2)
     }
 }

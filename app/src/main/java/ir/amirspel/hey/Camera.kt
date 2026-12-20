@@ -22,14 +22,14 @@ class Camera(private val app:Hey, private val changed:(Boolean)->Unit) {
         private set
     val enabled get()=device!=null
     private var serial=0
-    fun prepare(f:PeerConnectionFactory,p:PeerConnection){
+    fun prepare(f:PeerConnectionFactory,p:PeerConnection?){
         val src=f.createVideoSource(false)
         source=src
         val video=f.createVideoTrack("camera",src)
         track=video
         video.setEnabled(false)
         video.addSink(app.local)
-        val sender=p.addTrack(video,listOf("hey"))
+        val sender=p?.addTrack(video,listOf("hey")) ?: return
         val params=sender.parameters
         params.encodings.forEach{it.maxBitrateBps=850000;it.maxFramerate=24}
         sender.setParameters(params)

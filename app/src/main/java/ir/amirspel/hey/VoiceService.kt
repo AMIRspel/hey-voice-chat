@@ -43,24 +43,6 @@ class VoiceService: Service() {
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setOnAudioFocusChangeListener { }.build()
     }
-    val speaker:Boolean get()=if(Build.VERSION.SDK_INT>=31)
-        sound.communicationDevice?.type==android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-        else sound.isSpeakerphoneOn
-    fun route(){
-        val loud=!speaker
-        val ok=runCatching {
-            if(Build.VERSION.SDK_INT>=31){
-                val target=if(loud)android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                val device=sound.availableCommunicationDevices.firstOrNull{it.type==target}
-                device!=null && sound.setCommunicationDevice(device)
-            }else{
-                sound.isSpeakerphoneOn=loud
-                true
-            }
-        }.getOrDefault(false)
-        if(!ok)android.widget.Toast.makeText(this,"Audio output unavailable",android.widget.Toast.LENGTH_SHORT).show()
-        main.postDelayed({app.update?.invoke()},250)
-    }
     override fun onBind(i: Intent?) = null
     override fun onStartCommand(i: Intent?, flags:Int, id:Int):Int {
         when(i?.action) {
@@ -135,3 +117,23 @@ class VoiceService: Service() {
     override fun onCreate(){super.onCreate();current=this}
     fun command(name:String){ startService(Intent(this,VoiceService::class.java).setAction(name).putExtra("key",session)) }
 }
+
+    fun AudioManager.loud():Boolean=if(Build.VERSION.SDK_INT>=31)
+        communicationDevice?.type==android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        else isSpeakerphoneOn
+fun android.content.Context.changeRoute(){
+        val sound=getSystemService(AudioManager::class.java)
+        val loud=!sound.loud()
+        val ok=runCatching {
+            if(Build.VERSION.SDK_INT>=31){
+                val target=if(loud)android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                val device=sound.availableCommunicationDevices.firstOrNull{it.type==target}
+                device!=null && sound.setCommunicationDevice(device)
+            }else{
+                sound.isSpeakerphoneOn=loud
+                true
+            }
+        }.getOrDefault(false)
+        if(!ok)android.widget.Toast.makeText(this,"Audio output unavailable",android.widget.Toast.LENGTH_SHORT).show()
+
+    }

@@ -50,19 +50,42 @@ adb shell input tap 160 534
 sleep 14
 adb exec-out screencap -p >checks/call.png
 # The live stats and clock keep the UI hierarchy busy. Use the fixed 320x640 test device.
-adb shell input tap 117 537
+adb shell input tap 231 60
+sleep 2
+adb exec-out screencap -p >checks/stats.png
+adb shell input keyevent BACK
+sleep 1
+adb shell input tap 125 540
 sleep 5
 adb exec-out screencap -p >checks/muted.png
 adb shell input tap 54 537
 sleep 2
-adb shell input tap 182 537
+adb shell input tap 193 540
 sleep 12
 adb exec-out screencap -p >checks/video.png
-adb shell input tap 182 537
+adb shell input tap 193 540
 sleep 3
 adb shell input tap 256 537
 sleep 6
 adb exec-out screencap -p >checks/ended.png
+adb shell input swipe 38 60 38 60 1200
+sleep 2
+adb shell uiautomator dump /sdcard/question.xml
+adb pull /sdcard/question.xml checks/question.xml
+coords=$(python3 - <<'PY'
+import re,xml.etree.ElementTree as ET
+for v in ET.parse("checks/question.xml").iter():
+ if v.get("text","").lower()=="start test":
+  a,b,c,d=map(int,re.findall(r'\d+',v.get("bounds")))
+  print((a+c)//2,(b+d)//2)
+  break
+else: sys.exit(1)
+PY
+)
+adb shell input tap $coords
+sleep 5
+adb exec-out screencap -p >checks/test.png
+adb shell input keyevent BACK
 test -f /tmp/muted
 grep -q '\[410\]' checks/server.log
 adb logcat -d -s HeyTest:I | grep -q "Remote frames decoded"
