@@ -2,10 +2,18 @@ set -eu
 mkdir checks
 python3 tests/check_server.py
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+export ANDROID_USER_HOME=$HOME/.android
+export ANDROID_AVD_HOME=$HOME/.android/avd
+mkdir -p "$ANDROID_AVD_HOME"
 sdkmanager "emulator" "system-images;android-30;google_apis;x86_64" >/dev/null
-echo no | avdmanager create avd -n test -k "system-images;android-30;google_apis;x86_64" --force
+echo no | avdmanager create avd --path "$ANDROID_AVD_HOME/hey.avd" -n hey -k "system-images;android-30;google_apis;x86_64" --force
 sudo chmod 666 /dev/kvm
-emulator -avd test -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect > checks/boot.log 2>&1 &
+echo "avd.ini.encoding=UTF-8" > "$ANDROID_AVD_HOME/hey.ini"
+echo "path=$ANDROID_AVD_HOME/hey.avd" >> "$ANDROID_AVD_HOME/hey.ini"
+echo "target=android-30" >> "$ANDROID_AVD_HOME/hey.ini"
+ls "$ANDROID_AVD_HOME/hey.avd"
+adb start-server
+emulator -avd hey -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader > checks/boot.log 2>&1 &
 # Only change the disposable CI checkout. No production endpoint or signing credentials.
 sed -i 's|https://amirspel.ir/hey/|http://127.0.0.1:8123/hey/|' app/src/main/java/ir/amirspel/hey/VoiceService.kt
 sed -i 's/usesCleartextTraffic="false"/usesCleartextTraffic="true"/' app/src/main/AndroidManifest.xml
@@ -15,7 +23,7 @@ gradle assembleDebug
 cp app/build/outputs/apk/debug/app-debug.apk /tmp/host.apk
 sed -i "s/applicationId 'ir.amirspel.hey'/applicationId 'ir.amirspel.guest'/" app/build.gradle
 gradle assembleDebug
-timeout 150 adb wait-for-device
+timeout 60 adb wait-for-device
 for i in {1..60}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
 trap 'adb logcat -d >checks/android.log; adb exec-out screencap -p >checks/last.png' EXIT
 adb shell input keyevent 82
