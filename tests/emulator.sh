@@ -13,12 +13,14 @@ echo "path=$ANDROID_AVD_HOME/hey.avd" >> "$ANDROID_AVD_HOME/hey.ini"
 echo "target=android-30" >> "$ANDROID_AVD_HOME/hey.ini"
 ls "$ANDROID_AVD_HOME/hey.avd"
 adb start-server
-emulator -avd hey -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader > checks/boot.log 2>&1 &
+emulator -avd hey -no-window -no-snapshot -no-boot-anim -camera-front emulated -camera-back emulated -noaudio -gpu swiftshader > checks/boot.log 2>&1 &
 # Only change the disposable CI checkout. No production endpoint or signing credentials.
 sed -i 's|https://amirspel.ir/hey/|http://127.0.0.1:8123/hey/|' app/src/main/java/ir/amirspel/hey/VoiceService.kt
 sed -i 's/usesCleartextTraffic="false"/usesCleartextTraffic="true"/' app/src/main/AndroidManifest.xml
 sed -i '/^\$op=/a if($op==="create") file_put_contents("/tmp/room",$p["room"]);' server/hey/voice.php
 sed -i '/^\$op=/a if($op==="poll" && isset($p["stats"]["mic"]) && $p["stats"]["mic"]===0) touch("/tmp/muted");' server/hey/voice.php
+# Log decoded remote video in the debug-only test checkout.
+sed -i '/val prev_marker/d; /if(v.members\["kind"\]=="video"||/i\            if(v.type=="inbound-rtp" && n("framesDecoded")>0) android.util.Log.i("HeyTest","Remote frames decoded")' app/src/main/java/ir/amirspel/hey/Engine.kt
 php -S 127.0.0.1:8123 -t server >checks/server.log 2>&1 &
 gradle assembleDebug
 cp app/build/outputs/apk/debug/app-debug.apk /tmp/host.apk
@@ -48,8 +50,16 @@ adb exec-out screencap -p >checks/call.png
 adb shell input tap 117 537
 sleep 5
 adb exec-out screencap -p >checks/muted.png
-adb shell input tap 191 537
+adb shell input tap 54 537
+sleep 2
+adb shell input tap 182 537
+sleep 12
+adb exec-out screencap -p >checks/video.png
+adb shell input tap 182 537
+sleep 3
+adb shell input tap 256 537
 sleep 6
 adb exec-out screencap -p >checks/ended.png
 test -f /tmp/muted
 grep -q '\[410\]' checks/server.log
+adb logcat -d -s HeyTest:I | grep -q "Remote frames decoded"

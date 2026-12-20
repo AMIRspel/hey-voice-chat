@@ -8,7 +8,7 @@ import android.graphics.*
 import android.graphics.drawable.*
 import android.net.Uri
 import android.os.*
-import android.provider.Settings
+import org.webrtc.SurfaceViewRenderer
 import android.view.*
 import android.widget.*
 import com.caverock.androidsvg.SVG
@@ -33,7 +33,12 @@ class MainActivity: Activity() {
     private lateinit var info:TextView
     private lateinit var nav:LinearLayout
     private lateinit var table:LinearLayout
-    private lateinit var bell:View
+    private lateinit var accents:CallArt
+    private lateinit var stage:FrameLayout
+    private lateinit var screens:FrameLayout
+    private var local:SurfaceViewRenderer?=null
+    private var remote:SurfaceViewRenderer?=null
+    private var permissionRoom:String?=null
     private val handler=Handler(Looper.getMainLooper())
     private var layoutKey=""
     private fun box(horizontal:Boolean=false)=LinearLayout(this).apply{
@@ -64,11 +69,44 @@ class MainActivity: Activity() {
             addView(b,FrameLayout.LayoutParams(-1,-1).apply{bottomMargin=dp(4)})
         }
     }
-    private fun notifications()=getSystemService(NotificationManager::class.java).areNotificationsEnabled()
     private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
-    private fun toggleNotifications(){
-        if(Build.VERSION.SDK_INT>=33&&!permission(POST_NOTIFICATIONS))requestPermissions(arrayOf(POST_NOTIFICATIONS),2)
-        else startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,packageName))
+    private fun toggleCamera(){
+        val cam=VoiceService.current?.camera?:return
+        if(cam.enabled)cam.stop()
+        else if(permission(CAMERA))cam.start()
+        else {
+            permissionRoom=app.state.room
+            requestPermissions(arrayOf(CAMERA),4)
+        }
+    }
+    private fun clearScreens(){
+        app.local.attach(null);app.remote.attach(null)
+        local?.release();remote?.release()
+        local=null;remote=null
+        screens.removeAllViews()
+    }
+    private fun video(mine:Boolean,theirs:Boolean){
+        screens.visibility=if(mine||theirs)View.VISIBLE else View.GONE
+        if(!mine&&!theirs){clearScreens();return}
+        fun surface()=SurfaceViewRenderer(this).apply{
+            init(app.egl.eglBaseContext,null)
+            setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+        }
+        if(remote==null){
+            remote=surface()
+            screens.addView(remote,FrameLayout.LayoutParams(-1,-1))
+            local=surface().apply{setZOrderMediaOverlay(true)}
+            screens.addView(local)
+            val flip=button(R.drawable.ic_flip,"Switch camera",paper,true){VoiceService.current?.camera?.flip()}
+            screens.addView(flip,FrameLayout.LayoutParams(dp(42),dp(42),Gravity.START or Gravity.BOTTOM))
+        }
+        remote?.visibility=if(theirs)View.VISIBLE else View.GONE
+        local?.visibility=if(mine)View.VISIBLE else View.GONE
+        local?.layoutParams=if(theirs)FrameLayout.LayoutParams(dp(80),dp(108),Gravity.END or Gravity.TOP) else FrameLayout.LayoutParams(-1,-1)
+        local?.setMirror(VoiceService.current?.camera?.front==true)
+        screens.getChildAt(2).visibility=if(mine)View.VISIBLE else View.GONE
+        app.local.attach(if(mine)local else null)
+        app.remote.attach(if(theirs)remote else null)
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
@@ -93,10 +131,9 @@ class MainActivity: Activity() {
         val head=box(true)
         head.put(ImageView(this).apply{setImageResource(R.drawable.logo)},38,38)
         head.put(text("Hey",26,true).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;letterSpacing=-.055f},0,-2,1f,7)
-        bell=button(R.drawable.ic_off,"Call notifications",cream,true){toggleNotifications()}
-        head.put(bell,44,44)
+
         head.put(button(R.drawable.ic_help,"Help",cream,true){
-            AlertDialog.Builder(this).setTitle("Quick guide").setMessage("Start a call and allow microphone access. Share the link privately. Only the first friend to join can enter.\n\nOpen an invite in Hey or share the link to Hey from your messaging app. Use the call notification to mute or hang up.").setPositiveButton("Got it",null).show()
+            AlertDialog.Builder(this).setTitle("Quick guide").setMessage("Start a call and allow microphone access. Share the link privately. Only the first friend to join can enter.\n\nOpen an invite in Hey or share the link to Hey from your messaging app. Tap the speaker to change output. Tap the camera to send video. Leaving the app turns your camera off. Use the call notification to mute or hang up.").setPositiveButton("Got it",null).show()
         },44,44,0f,7)
         root.put(head)
         root.put(Space(this),-1,12,1f)
@@ -115,7 +152,13 @@ class MainActivity: Activity() {
                 repeatCount=android.view.animation.Animation.INFINITE
             })
         }
-        root.put(art)
+        stage=FrameLayout(this)
+        stage.addView(art)
+        accents=CallArt(this)
+        stage.addView(accents)
+        root.put(stage)
+        screens=FrameLayout(this).apply{visibility=View.GONE;setBackgroundColor(ink)}
+        root.put(screens,-1,(resources.configuration.screenHeightDp*0.32f).toInt().coerceIn(150,320))
         table=box(true);root.put(table);setupMetrics()
         title=text("",46,true).apply{letterSpacing=-.055f;typeface=Typeface.create("sans-serif-black",Typeface.NORMAL)}
         root.put(title)
@@ -129,6 +172,10 @@ class MainActivity: Activity() {
         foot.put(text("End-to-end encrypted",13,false,dim),-2,-2,0f,6)
         root.put(foot)
         receive(intent)
+        if(Build.VERSION.SDK_INT>=33&&!permission(POST_NOTIFICATIONS)&&!getPreferences(0).getBoolean("askedAtLaunch",false)){
+            getPreferences(0).edit().putBoolean("askedAtLaunch",true).apply()
+            requestPermissions(arrayOf(POST_NOTIFICATIONS),2)
+        }
     }
     private fun receive(i:Intent){
         if(app.state.room.isNotEmpty())return
@@ -145,18 +192,20 @@ class MainActivity: Activity() {
     }
     override fun onResume(){
         super.onResume()
+        layoutKey=""
+        volumeControlStream=android.media.AudioManager.STREAM_VOICE_CALL
         app.update={render()}
         clock.run()
     }
     override fun onPause(){handler.removeCallbacks(clock);app.update=null;super.onPause()}
+    override fun onStop(){
+        VoiceService.current?.camera?.stop()
+        clearScreens()
+        super.onStop()
+    }
     private fun startCall(){
         if(!permission(RECORD_AUDIO)){
             requestPermissions(arrayOf(RECORD_AUDIO),1)
-            return
-        }
-        if(Build.VERSION.SDK_INT>=33&&!permission(POST_NOTIFICATIONS)&&!getPreferences(0).getBoolean("asked",false)){
-            getPreferences(0).edit().putBoolean("asked",true).apply()
-            requestPermissions(arrayOf(POST_NOTIFICATIONS),3)
             return
         }
         startForegroundService(Intent(this,VoiceService::class.java).setAction("start").putExtra("invite",invite))
@@ -164,7 +213,12 @@ class MainActivity: Activity() {
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
-        if(code==1||code==3){
+        if(code==4&&permissionRoom==app.state.room){
+            if(permission(CAMERA))VoiceService.current?.camera?.start()
+            else Toast.makeText(this,"Camera permission denied. Voice is still on.",Toast.LENGTH_SHORT).show()
+            permissionRoom=null
+        }
+        if(code==1){
             if(permission(RECORD_AUDIO))startCall()
             else Toast.makeText(this,"Allow microphone access in Settings to call.",Toast.LENGTH_LONG).show()
         }
@@ -187,19 +241,25 @@ class MainActivity: Activity() {
         }
         title.text=label.first;info.text=s.issue.ifEmpty{label.second}
         if(live)metrics(s)
-        val enabled=notifications()
-        val key="${s.phase}:$enabled:${s.muted}:$invite"
+        val svc=VoiceService.current
+        val enabled=svc?.speaker==true
+        val mine=live&&svc?.camera?.enabled==true
+        val theirs=live&&s.remoteVideo
+        val front=svc?.camera?.front
+        val key="${s.phase}:$enabled:${s.muted}:$invite:$mine:$theirs:$front"
         if(layoutKey==key)return
         layoutKey=key
         val cfg=resources.configuration
-        val width=if(live)min(190,cfg.screenHeightDp*21/100) else minOf(432,cfg.screenWidthDp-48,cfg.screenHeightDp/2)
-        art.layoutParams=LinearLayout.LayoutParams(dp(width),dp(width*254/360))
-        art.visibility=if(live&&cfg.screenHeightDp<=680)View.GONE else View.VISIBLE
+        video(mine,theirs)
+        val width=if(live)min(184,cfg.screenHeightDp*24/100) else minOf(432,cfg.screenWidthDp-48,cfg.screenHeightDp/2)
+        art.layoutParams=FrameLayout.LayoutParams(dp(width),dp(width*254/360),Gravity.CENTER)
+        stage.layoutParams=LinearLayout.LayoutParams(-1,dp(if(live)width*254/360+16 else width*254/360))
+        stage.visibility=if(mine||theirs)View.GONE else View.VISIBLE
+        accents.visibility=if(live)View.VISIBLE else View.GONE
+        accents.quiet=s.muted
         table.visibility=if(live)View.VISIBLE else View.GONE
         title.textSize=if(live)36f else min(56f,cfg.screenWidthDp*.12f)
         title.setPadding(0,dp(if(live)15 else 24),0,dp(if(live)4 else 10))
-        bell.background=shape(if(enabled)lilac else cream)
-        ((bell as LinearLayout).getChildAt(0) as ImageView).setImageResource(if(enabled)R.drawable.ic_bell else R.drawable.ic_off)
         nav.removeAllViews()
         if(s.room.isEmpty()){
             val action=if(invite!=null)"Join call" else if(s.phase=="ended")"New call" else "Start a call"
@@ -216,9 +276,15 @@ class MainActivity: Activity() {
                     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url),"Share link"))
                 },58,62,0f,gap)
             }
+            if(live)nav.put(button(R.drawable.ic_speaker,if(enabled)"Use earpiece" else "Use speaker",if(enabled)yellow else paper){
+                VoiceService.current?.route()
+            },58,62)
             nav.put(button(if(s.muted)R.drawable.ic_muted else R.drawable.ic_mic,if(s.muted)"Unmute" else "Mute",if(s.muted)yellow else paper){
                 VoiceService.current?.command("toggle")
             },58,62,0f,if(nav.childCount>0)gap else 0)
+            if(live)nav.put(button(R.drawable.ic_video,if(mine)"Stop video" else "Start video",if(mine)lilac else paper){
+                toggleCamera()
+            },58,62,0f,gap)
             nav.put(button(R.drawable.ic_end,"End call",red){VoiceService.current?.command("end")},78,62,0f,gap)
         }
     }

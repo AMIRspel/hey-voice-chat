@@ -16,9 +16,14 @@ private class SDP: SdpObserver {
     override fun onSetFailure(e:String)=onCreateFailure(e)
     fun waitFor()=result.get(8,TimeUnit.SECONDS)
 }
-class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Observer {
+class Engine(private val app:Hey,private var s:State, val update:(State)->Unit): PeerConnection.Observer {
     private val worker=Executors.newSingleThreadScheduledExecutor()
     private val user=token()
+    private var endpoint=BASE+"voice.php"
+    val camera=Camera(app){on->
+        queue { pending.add(JSONObject().put("camera",on)) }
+        app.update?.invoke()
+    }
     private var ack=0L
     private var factory:PeerConnectionFactory?=null
     private var pc:PeerConnection?=null
@@ -39,7 +44,7 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
     private fun api(op:String,msg:JSONObject?=null): JSONObject {
         val data=JSONObject().put("room",s.room).put("id",user).put("op",op).put("ack",ack)
             .put("msg",msg).put("stats",stats)
-        val c=URL(BASE+"voice.php").openConnection() as HttpURLConnection
+        val c=URL(endpoint).openConnection() as HttpURLConnection
         val time=now()
         try {
             c.connectTimeout=6000;c.readTimeout=7000;c.instanceFollowRedirects=false
@@ -50,7 +55,13 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
                 200 -> {}
                 410 -> throw Failure(if(startAt==0L)"The link expired or the call ended." else "")
                 403 -> throw Failure("Room full or access denied.")
-                404 -> throw Failure("Call server missing. Check /hey/voice.php.")
+                404 -> {
+                    if((op=="create"||op=="join")&&endpoint==BASE+"voice.php"){
+                        endpoint=BASE+"hey/voice.php"
+                        return api(op,msg)
+                    }
+                    throw Failure("Server not found. Extract Hey-host.zip in the domain root.")
+                }
                 else -> throw java.io.IOException("HTTP $code")
             }
             val response=JSONObject(c.inputStream.bufferedReader().use {it.readText()})
@@ -72,18 +83,34 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
                 for(i in 0 until urls.length())servers.add(PeerConnection.IceServer.builder(urls.getString(i))
                     .setUsername(t.getString("username")).setPassword(t.getString("credential")).createIceServer())
             }
-            val f=PeerConnectionFactory.builder().createPeerConnectionFactory()
+            val adm=org.webrtc.audio.JavaAudioDeviceModule.builder(app)
+                .setAudioSource(android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setUseLowLatency(true).createAudioDeviceModule()
+            val f=try {
+                PeerConnectionFactory.builder().setAudioDeviceModule(adm)
+                    .setVideoEncoderFactory(DefaultVideoEncoderFactory(app.egl.eglBaseContext,true,true))
+                    .setVideoDecoderFactory(DefaultVideoDecoderFactory(app.egl.eglBaseContext))
+                    .createPeerConnectionFactory()
+            } finally { adm.release() }
             factory=f
-            val config=PeerConnection.RTCConfiguration(servers).apply { sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN }
+            val config=PeerConnection.RTCConfiguration(servers).apply { sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN
+                continualGatheringPolicy=PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY }
             val p=f.createPeerConnection(config,this) ?: throw Failure("Could not initialize WebRTC.")
             pc=p
-            source=f.createAudioSource(MediaConstraints())
+            source=f.createAudioSource(MediaConstraints().apply {
+                for(key in listOf("googEchoCancellation","googNoiseSuppression","googAutoGainControl","googHighpassFilter"))
+                    optional.add(MediaConstraints.KeyValuePair(key,"true"))
+            })
             synchronized(micLock){
                 if(closed)return@queue
                 track=f.createAudioTrack("voice",source)
                 track?.setEnabled(!muted)
             }
-            p.addTrack(track,listOf("hey"))
+            val audio=p.addTrack(track,listOf("hey"))
+            val audioParams=audio.parameters
+            audioParams.encodings.forEach { it.bitratePriority=4.0 }
+            audio.setParameters(audioParams)
+            camera.prepare(f,p)
             stats.put("mic",if(muted)0 else 1)
             emit(s.copy(phase=if(s.guest)"connecting" else "waiting"))
             poll()
@@ -127,7 +154,9 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
             for(i in 0 until messages.length()){
                 val pair=messages.getJSONArray(i)
                 val msg=pair.getJSONObject(1)
-                if(msg.has("sdp")){
+                if(msg.has("camera")){
+                    emit(s.copy(remoteVideo=msg.optBoolean("camera")))
+                }else if(msg.has("sdp")){
                     val type=if(s.guest)SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
                     val d=SessionDescription(type,msg.getString("sdp"))
                     if(p.remoteDescription?.description!=d.description){
@@ -168,6 +197,7 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
             if(v.type=="candidate-pair"&&v.members["nominated"]==true&&v.members.containsKey("currentRoundTripTime"))
                 stats.put("rtt",(1000*n("currentRoundTripTime")).toInt())
             if(v.type!="inbound-rtp"&&v.type!="outbound-rtp")continue
+            if(v.members["kind"]=="video"||v.members["mediaType"]=="video")continue
             val old=prev[id]?:continue
             fun delta(k:String)=n(k)-((old.members[k] as? Number)?.toDouble()?:0.0)
             val dt=v.timestampUs-old.timestampUs
@@ -191,6 +221,9 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
             else -> {}
         }
     }
+    override fun onTrack(t:RtpTransceiver){
+        (t.receiver.track() as? VideoTrack)?.addSink(app.remote)
+    }
     override fun onIceCandidate(c:IceCandidate)=queue {
         pending.add(JSONObject().put("ice",c.sdp).put("mid",c.sdpMid).put("index",c.sdpMLineIndex))
     }
@@ -208,8 +241,9 @@ class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Obse
             closed=true
             track?.setEnabled(false)
         }
+        camera.stop()
         worker.execute {
-            pc?.dispose();track?.dispose();source?.dispose();factory?.dispose()
+            pc?.dispose();camera.dispose();track?.dispose();source?.dispose();factory?.dispose()
             runCatching {api("leave")}
         }
         worker.shutdown()
