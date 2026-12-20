@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#faf8ff">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Hey · Private call</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:linear-gradient(#faf8ff,#ede9ff,#faf8ff);color:#211f30;font:16px/1.5 system-ui,sans-serif}
+main{width:min(100%,440px);padding:30px 24px;margin:auto;min-height:100svh;display:flex;flex-direction:column;text-align:center}
+header{display:flex;align-items:center;font-size:28px;letter-spacing:-1.6px;gap:8px;font-weight:850}
+section{margin:auto 0;padding:24px 0}
+h1{font-size:clamp(30px,8vw,40px);line-height:1.13;letter-spacing:-1.8px;margin:12px 0}
+p,small{color:#605b71}
+p{margin:0 auto 30px;max-width:320px}
+button,.primary{display:block;width:100%;border:0;border-radius:99px;background:white;padding:18px;color:inherit;font:700 17px system-ui;text-decoration:none;cursor:pointer;margin-top:12px}
+.primary{color:white;background:#211f30}
+small{display:block;margin:20px auto 0;max-width:310px;font-size:14px}
+a{color:inherit;text-underline-offset:4px}
+footer{font-size:14px;padding:12px}
+[hidden]{display:none}
+</style>
+<main>
+<header><svg width="44" height="44" viewBox="0 0 64 64" aria-hidden="true"><g stroke="#211f30" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="32" cy="32" r="30" fill="#ff643e"/><path d="M10 30v5m6 -13v21M48 22v21m6 -13v5"/><path fill="#ffdf53" d="M36 8L21 35h10l-4 21L44 28H33Z"/></g></svg>Hey</header>
+<section>
+<svg viewBox="0 0 208 132" width="190" aria-hidden="true">
+<g stroke="#211f30" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
+<path fill="#d0beff" d="M39 59a53 48 0 1 1 38 46l-28 11 4-25Q39 77 39 59Z"/>
+<path fill="#ffda59" d="M88 43h8l6 15-8 5q6 13 18 17l6-8 14 7-1 9q-5 8-20 1Q79 75 81 49Z" transform="translate(-12 -5)"/>
+<circle cx="148" cy="89" r="28" fill="#ff714e"/>
+<path fill="#ffea89" d="M152 70l-17 23h12l-4 14 18-23h-12z"/>
+<path d="M26 26v14m-7-7h14m145 5v18m-9-9h18" fill="none"/></g></svg>
+<h1 id="title">Private call</h1>
+<p id="info">Open the full invitation link your friend sent you.</p>
+<div id="actions" hidden>
+<a class="primary" id="open">Open in Hey</a>
+<button id="copy">Copy invite link</button>
+<small id="hint" role="status">If this browser blocks Hey, copy the link, then tap the paste icon beside Start a call in Hey.</small>
+</div>
+<noscript>Share the full invitation link to Hey from your messaging app.</noscript>
+</section>
+<footer><a href="https://github.com/AMIRspel/hey-voice-chat/releases/latest" rel="noreferrer">Download Hey for Android</a></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+function update(){
+ const room=new URL(location.href).searchParams.get('join')||location.hash.slice(1)
+ const valid=/^[0-9a-f]{48}$/.test(room)
+ $('actions').hidden=!valid
+ $('title').textContent=valid?'You’re invited.':'Private call'
+ $('info').textContent=valid?'Join a private call in Hey. Your microphone and camera start off.':'Open the full invitation link your friend sent you.'
+ if(!valid)return
+ const link='https://amirspel.ir/hey/?join='+room
+ $('open').href='intent://join/'+room+'#Intent;scheme=heyvoice;package=ir.amirspel.hey;end'
+ $('copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(link);$('copy').textContent='Link copied'}
+  catch{prompt('Copy your private invite',link)}
+ }
+}
+update()
+addEventListener('hashchange',update)
+</script>
+</html>
