@@ -1,0 +1,33 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+}
+android {
+    namespace 'ir.amirspel.hey'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'ir.amirspel.hey'
+        minSdk 26
+        targetSdk 35
+        versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    signingConfigs {
+        release {
+            storeFile rootProject.file("hey.p12")
+            storePassword System.getenv("HEY_PASS")
+            keyAlias "hey"
+            keyPassword System.getenv("HEY_PASS")
+        }
+    }
+    buildTypes { release { signingConfig signingConfigs.release } }
+}
+dependencies {
+    implementation 'io.github.webrtc-sdk:android:144.7559.14'
+    implementation 'com.caverock:androidsvg-aar:1.4'
+}

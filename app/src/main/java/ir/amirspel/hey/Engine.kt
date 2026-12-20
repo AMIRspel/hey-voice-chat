@@ -1,0 +1,203 @@
+package ir.amirspel.hey
+
+import org.json.JSONObject
+import org.webrtc.*
+import java.net.URL
+import java.net.HttpURLConnection
+import java.util.concurrent.*
+import android.os.SystemClock.elapsedRealtime as now
+
+private class Failure(val detail:String): Exception(detail)
+private class SDP: SdpObserver {
+    val result=CompletableFuture<SessionDescription?>()
+    override fun onCreateSuccess(d:SessionDescription){result.complete(d)}
+    override fun onSetSuccess(){result.complete(null)}
+    override fun onCreateFailure(e:String){result.completeExceptionally(Failure(e))}
+    override fun onSetFailure(e:String)=onCreateFailure(e)
+    fun waitFor()=result.get(8,TimeUnit.SECONDS)
+}
+class Engine(private var s:State, val update:(State)->Unit): PeerConnection.Observer {
+    private val worker=Executors.newSingleThreadScheduledExecutor()
+    private val user=token()
+    private var ack=0L
+    private var factory:PeerConnectionFactory?=null
+    private var pc:PeerConnection?=null
+    private var source:AudioSource?=null
+    private var track:AudioTrack?=null
+    private val pending=ArrayDeque<JSONObject>()
+    private val stats=JSONObject()
+    private var startAt=0L
+    private var retryAt=0L
+    private var failures=0
+    private var prev=mapOf<String,RTCStats>()
+    @Volatile private var closed=false
+    private fun queue(block:()->Unit){
+        if(!closed) try { worker.execute { if(!closed) block() } } catch(_:RejectedExecutionException){}
+    }
+    private fun api(op:String,msg:JSONObject?=null): JSONObject {
+        val data=JSONObject().put("room",s.room).put("id",user).put("op",op).put("ack",ack)
+            .put("msg",msg).put("stats",stats)
+        val c=URL(BASE+"voice.php").openConnection() as HttpURLConnection
+        val time=now()
+        try {
+            c.connectTimeout=6000;c.readTimeout=7000;c.instanceFollowRedirects=false
+            c.requestMethod="POST";c.doOutput=true
+            c.setRequestProperty("Content-Type","application/json")
+            c.outputStream.use { it.write(data.toString().toByteArray()) }
+            when(val code=c.responseCode){
+                200 -> {}
+                410 -> throw Failure(if(startAt==0L)"The link expired or the call ended." else "")
+                403 -> throw Failure("Room full or access denied.")
+                404 -> throw Failure("Call server missing. Check /hey/voice.php.")
+                else -> throw java.io.IOException("HTTP $code")
+            }
+            val response=JSONObject(c.inputStream.bufferedReader().use {it.readText()})
+            stats.put("ping",now()-time)
+            return response
+        } finally { c.disconnect() }
+    }
+    private fun emit(next:State){s=next;update(next)}
+    private fun fail(detail:String)=emit(s.copy(phase="ended",issue=detail))
+    fun start()=queue {
+        try {
+            val r=api(if(s.guest)"join" else "create")
+            if(!r.has("ready"))throw Failure("Update the call server.")
+            val servers=mutableListOf("stun:stun.l.google.com:19302","stun:stun.cloudflare.com:3478").map {
+                PeerConnection.IceServer.builder(it).createIceServer()
+            }.toMutableList()
+            r.optJSONObject("turn")?.let { t ->
+                val urls=t.getJSONArray("urls")
+                for(i in 0 until urls.length())servers.add(PeerConnection.IceServer.builder(urls.getString(i))
+                    .setUsername(t.getString("username")).setPassword(t.getString("credential")).createIceServer())
+            }
+            val f=PeerConnectionFactory.builder().createPeerConnectionFactory()
+            factory=f
+            val config=PeerConnection.RTCConfiguration(servers).apply { sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN }
+            val p=f.createPeerConnection(config,this) ?: throw Failure("Could not initialize WebRTC.")
+            pc=p
+            source=f.createAudioSource(MediaConstraints())
+            track=f.createAudioTrack("voice",source)
+            p.addTrack(track,listOf("hey"))
+            stats.put("mic",1)
+            emit(s.copy(phase=if(s.guest)"connecting" else "waiting"))
+            poll()
+        }catch(e:Exception){fail((e as? Failure)?.detail?:"Cannot start call. Check internet and the HTTPS server.")}
+    }
+    fun mute(value:Boolean)=queue {
+        track?.setEnabled(!value)
+        stats.put("mic",if(value)0 else 1)
+    }
+    private fun describe(offer:Boolean){
+        val p=pc!!
+        val maker=SDP()
+        if(offer)p.createOffer(maker,MediaConstraints()) else p.createAnswer(maker,MediaConstraints())
+        val desc=maker.waitFor()!!
+        SDP().also { p.setLocalDescription(it,desc) }.waitFor()
+        pending.add(JSONObject().put("sdp",desc.description))
+    }
+    private fun flush(){
+        while(pending.isNotEmpty()&&!closed){
+            api("send",pending.first())
+            pending.removeFirst()
+        }
+    }
+    private fun poll(){
+        if(closed)return
+        try{
+            flush()
+            val r=api("poll")
+            val p=pc!!
+            if(r.getBoolean("ready")&&startAt==0L){
+                startAt=now();retryAt=startAt
+                emit(s.copy(phase="connecting"))
+                if(!s.guest)describe(true)
+            }
+            val messages=r.getJSONArray("messages")
+            for(i in 0 until messages.length()){
+                val pair=messages.getJSONArray(i)
+                val msg=pair.getJSONObject(1)
+                if(msg.has("sdp")){
+                    val type=if(s.guest)SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
+                    val d=SessionDescription(type,msg.getString("sdp"))
+                    if(p.remoteDescription?.description!=d.description){
+                        SDP().also{p.setRemoteDescription(it,d)}.waitFor()
+                        if(s.guest)describe(false)
+                    }
+                }else if(msg.has("ice")){
+                    p.addIceCandidate(IceCandidate(msg.optString("mid"),msg.getInt("index"),msg.getString("ice")))
+                }
+                ack=pair.getLong(0)
+            }
+            flush()
+            failures=0
+            val peer=r.optJSONObject("peer")?.takeIf{it.optInt("age")<14}?:JSONObject()
+            val duration=now()-startAt
+            val problem=when{
+                s.phase!="connecting"||duration<7000 -> ""
+                !peer.has("mic") -> "Your friend stopped updating. Check their connection."
+                p.remoteDescription==null -> "Still waiting for your friend’s connection details."
+                else -> "No working audio route yet. Try another network or configure TURN."
+            }
+            if(s.phase=="connecting"&&duration>60000)return fail(problem)
+            if(!s.guest&&s.phase=="connecting"&&now()-retryAt>14000&&p.signalingState()==PeerConnection.SignalingState.STABLE){
+                retryAt=now();p.restartIce();describe(true)
+            }
+            emit(s.copy(mine=JSONObject(stats.toString()),other=peer,issue=problem))
+            if(s.phase=="live")p.getStats(RTCStatsCollectorCallback { report -> queue { sample(report.statsMap) } })
+        }catch(e:Failure){return fail(e.detail)}
+        catch(e:java.io.IOException){
+            if(++failures>5&&s.phase!="live")return fail("Call server unreachable. Check your internet.")
+            emit(s.copy(issue="Call server unreachable. Retrying…",other=JSONObject()))
+        }catch(e:Exception){return fail("Could not exchange call details. Check the server and try again.")}
+        if(!closed)worker.schedule({poll()},if(s.phase=="live")2000L else 700L,TimeUnit.MILLISECONDS)
+    }
+    private fun sample(map:Map<String,RTCStats>){
+        for((id,v) in map){
+            fun n(k:String)=(v.members[k] as? Number)?.toDouble()?:0.0
+            if(v.type=="candidate-pair"&&v.members["nominated"]==true&&v.members.containsKey("currentRoundTripTime"))
+                stats.put("rtt",(1000*n("currentRoundTripTime")).toInt())
+            if(v.type!="inbound-rtp"&&v.type!="outbound-rtp")continue
+            val old=prev[id]?:continue
+            fun delta(k:String)=n(k)-((old.members[k] as? Number)?.toDouble()?:0.0)
+            val dt=v.timestampUs-old.timestampUs
+            if(dt<=0)continue
+            val incoming=v.type=="inbound-rtp"
+            stats.put(if(incoming)"down" else "up",(8000*delta(if(incoming)"bytesReceived" else "bytesSent")/dt).toInt())
+            if(incoming){
+                val lost=delta("packetsLost").coerceAtLeast(0.0)
+                val total=delta("packetsReceived")+lost
+                if(total>0)stats.put("loss",Math.round(1000*lost/total)/10.0) else stats.remove("loss")
+            }
+        }
+        prev=map
+    }
+    override fun onConnectionChange(state:PeerConnection.PeerConnectionState)=queue {
+        when(state){
+            PeerConnection.PeerConnectionState.CONNECTED -> emit(s.copy(phase="live",since=if(s.since==0L)now() else s.since,issue=""))
+            PeerConnection.PeerConnectionState.FAILED,PeerConnection.PeerConnectionState.DISCONNECTED -> if(s.phase=="live"){
+                startAt=now();retryAt=startAt-11000;emit(s.copy(phase="connecting"))
+            }
+            else -> {}
+        }
+    }
+    override fun onIceCandidate(c:IceCandidate)=queue {
+        pending.add(JSONObject().put("ice",c.sdp).put("mid",c.sdpMid).put("index",c.sdpMLineIndex))
+    }
+    override fun onSignalingChange(x:PeerConnection.SignalingState){}
+    override fun onIceConnectionChange(x:PeerConnection.IceConnectionState){}
+    override fun onIceConnectionReceivingChange(x:Boolean){}
+    override fun onIceGatheringChange(x:PeerConnection.IceGatheringState){}
+    override fun onIceCandidatesRemoved(x:Array<out IceCandidate>){}
+    override fun onAddStream(x:MediaStream){}
+    override fun onRemoveStream(x:MediaStream){}
+    override fun onDataChannel(x:DataChannel){}
+    override fun onRenegotiationNeeded(){}
+    fun close(){
+        closed=true
+        worker.execute {
+            pc?.dispose();track?.dispose();source?.dispose();factory?.dispose()
+            runCatching {api("leave")}
+        }
+        worker.shutdown()
+    }
+}

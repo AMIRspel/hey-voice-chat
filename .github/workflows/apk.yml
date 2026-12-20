@@ -1,0 +1,36 @@
+name: Hey APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build signed APK
+        env:
+          HEY_KEY: ${{ secrets.HEY_KEY }}
+          HEY_PASS: ${{ secrets.HEY_PASS }}
+        run: |
+          trap 'rm -f hey.p12' EXIT
+          echo "$HEY_KEY" | base64 -d > hey.p12
+          gradle --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk Hey.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs Hey.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hey-Android
+          path: Hey.apk
