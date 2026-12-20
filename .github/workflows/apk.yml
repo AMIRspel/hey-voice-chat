@@ -27,13 +27,26 @@ jobs:
         run: |
           trap 'rm -f hey.p12' EXIT
           echo "$HEY_KEY" | base64 -d > hey.p12
-          gradle --no-daemon assembleRelease
-          cp app/build/outputs/apk/release/app-release.apk Hey.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs Hey.apk
+          gradle --no-daemon -PsplitApks assembleRelease
+          out=app/build/outputs/apk/release
+          mkdir installers
+          cp "$out/app-arm64-v8a-release.apk" installers/Hey-arm64-v8a.apk
+          cp "$out/app-armeabi-v7a-release.apk" installers/Hey-armeabi-v7a.apk
+          cp "$out/app-universal-release.apk" installers/Hey-Universal.apk
+          for apk in installers/*.apk; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
+            abis=$(unzip -Z1 "$apk" | awk -F/ '/libjingle_peerconnection_so.so$/ {print $2}' | sort | xargs)
+            echo "$apk contains $abis"
+            case "$apk" in
+              *Universal*) test "$abis" = "arm64-v8a armeabi-v7a x86 x86_64" ;;
+              *arm64*) test "$abis" = "arm64-v8a" ;;
+              *armeabi*) test "$abis" = "armeabi-v7a" ;;
+            esac
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: Hey-Android
-          path: Hey.apk
+          path: 'installers/*.apk'
   publish:
     needs: build
     if: github.ref == 'refs/heads/main'
@@ -50,11 +63,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="v1.0.${GITHUB_RUN_NUMBER}"
+          tag="v1.1.${GITHUB_RUN_NUMBER}"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" Hey.apk --clobber
+            gh release upload "$tag" Hey-*.apk --clobber
           else
-            gh release create "$tag" Hey.apk --target "$GITHUB_SHA" \
-              --title "Hey 1.0 · Build $GITHUB_RUN_NUMBER" \
-              --notes "Download Hey.apk to install or update Hey on Android 8 or later."
+            gh release create "$tag" Hey-*.apk --target "$GITHUB_SHA" \
+              --title "Hey 1.1.$GITHUB_RUN_NUMBER" \
+              --notes "Compact call stats. Tap either card for details. Install one APK on Android 8 or later. Choose arm64-v8a for 64-bit ARM, armeabi-v7a for 32-bit ARM, or Universal if unsure."
           fi

@@ -116,7 +116,7 @@ class MainActivity: Activity() {
             })
         }
         root.put(art)
-        table=box();root.put(table)
+        table=box(true);root.put(table);setupMetrics()
         title=text("",46,true).apply{letterSpacing=-.055f;typeface=Typeface.create("sans-serif-black",Typeface.NORMAL)}
         root.put(title)
         info=text("",17,false,dim).apply{setLineSpacing(0f,1.15f)}
@@ -222,34 +222,68 @@ class MainActivity: Activity() {
             nav.put(button(R.drawable.ic_end,"End call",red){VoiceService.current?.command("end")},78,62,0f,gap)
         }
     }
-    private fun metrics(s:State){
-        table.removeAllViews()
-        table.background=shape(paper,20);table.clipToOutline=true
-        table.setPadding(dp(2),dp(2),dp(2),dp(2))
-        fun row(values:List<String>,head:Boolean=false){
-            val line=box(true)
-            if(head)line.setBackgroundColor(yellow)
-            values.forEachIndexed{i,v->
-                line.put(text(v,14,true,if(!head&&i==0)dim else ink).apply{
-                    if(i==0){gravity=Gravity.START or Gravity.CENTER_VERTICAL;setPadding(dp(11),0,0,0)}
-                },0,33,1f)
+    private var expanded=false
+    private inner class Meter(val name:String, tint:Int) {
+        val card=box().apply{
+            background=shape(tint,18)
+            setPadding(dp(6),dp(8),dp(6),dp(8))
+            isFocusable=true
+            setOnClickListener {
+                expanded=!expanded
+                metrics(app.state)
             }
-            table.put(line)
-            table.put(View(this).apply{setBackgroundColor(0x1c1b1917)},-1,1)
         }
-        row(listOf("Call stats","You","Friend"),true)
-        val sides=listOf(s.mine,s.other)
-        for((name,k,u) in listOf(Triple("Call ping","rtt","ms"),Triple("Host ping","ping","ms"),Triple("Audio ↑","up","kbps"),Triple("Audio ↓","down","kbps"),Triple("Loss ↓","loss","%"))){
-            row(listOf(name)+sides.map{if(it.has(k))it.optString(k)+" "+u else "—"})
+        val ping=text("—",21,true)
+        val rate=text("",12,false,dim)
+        val details=text("",12,false,dim)
+        val bars=List(3){View(this@MainActivity)}
+        init {
+            val head=box(true)
+            val signal=box(true).apply { gravity=Gravity.BOTTOM }
+            bars.forEachIndexed{i,v->signal.put(v,3,5+i*4,0f,2)}
+            head.put(signal,-2,-2)
+            head.put(text(name,13,true),-2,-2,0f,6)
+            card.put(head)
+            card.put(ping)
+            card.put(rate)
+            card.put(details)
         }
-        val hint=when{
-            s.other.length()==0 -> "Waiting for friend’s stats…"
-            sides.all{it.optDouble("loss")>=3} -> "Packet loss in both directions"
-            s.mine.optDouble("loss")>=3 -> "Audio loss from friend to you"
-            s.other.optDouble("loss")>=3 -> "Audio loss from you to friend"
-            sides.any{it.optInt("rtt")>=300} -> "High delay on the call path"
-            else -> "Round-trip delay · Live audio rates"
+        fun refresh(data:org.json.JSONObject){
+            val ms=data.optInt("rtt",-1)
+            val loss=data.optDouble("loss")
+            val level=when{
+                ms<0 -> 0
+                ms>=300||loss>=3 -> 1
+                ms>=150||loss>=1 -> 2
+                else -> 3
+            }
+            bars.forEachIndexed { index,bar ->
+                bar.setBackgroundColor(when{
+                    index>=level -> 0x301b1917
+                    level==1 -> 0xffb32412.toInt()
+                    else -> ink
+                })
+            }
+            ping.text=if(ms<0)"—" else "$ms ms"
+            ping.setTextColor(if(level==1)0xffa02111.toInt() else ink)
+            fun value(k:String)=data.optString(k,"—")
+            rate.text="↑ ${value("up")}   ↓ ${value("down")} kbps"
+            details.visibility=if(expanded)View.VISIBLE else View.GONE
+            details.text="Host ${value("ping")} ms\nLoss ${value("loss")}%"
+            card.contentDescription="$name, call ping ${ping.text}, send ${value("up")}, receive ${value("down")} kbps. "+
+                if(expanded)"${details.text}. Hide details" else "Show details"
         }
-        table.put(text(hint,13,false,dim),-1,38)
+    }
+    private lateinit var you:Meter
+    private lateinit var friend:Meter
+    private fun setupMetrics(){
+        you=Meter("You",0xffffedac.toInt())
+        friend=Meter("Friend",0xffe6dcff.toInt())
+        table.put(you.card,0,-2,1f)
+        table.put(friend.card,0,-2,1f,10)
+    }
+    private fun metrics(s:State){
+        you.refresh(s.mine)
+        friend.refresh(s.other)
     }
 }
