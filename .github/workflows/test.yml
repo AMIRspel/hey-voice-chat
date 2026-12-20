@@ -4,6 +4,12 @@ permissions:
   contents: read
 jobs:
   emulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 35]
+    env:
+      API: ${{ matrix.api }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -22,5 +28,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Android-checks
+          name: Android-checks-${{ matrix.api }}
           path: checks/

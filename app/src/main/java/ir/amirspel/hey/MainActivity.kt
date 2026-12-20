@@ -115,6 +115,7 @@ class MainActivity: Activity() {
         if(test!=null)endTest() else super.onBackPressed()
     }
     private fun toggleCamera(){
+        if(app.state.held)return
         val cam=camera?:return
         if(cam.enabled)cam.stop()
         else if(permission(CAMERA))cam.start()
@@ -313,6 +314,7 @@ class MainActivity: Activity() {
             "starting" -> "Mic check" to "Starting your call…"
             "connecting" -> (if(s.since>0)"Reconnecting…" else "Connecting…") to "Checking the audio route…"
             "live" -> String.format(Locale.US,"%02d:%02d",elapsed/60,elapsed%60) to when{
+                s.held -> "On hold"
                 s.muted -> "You’re muted"
                 s.other.optInt("mic",1)==0 -> "Friend muted"
                 else -> "Connected"
@@ -323,7 +325,7 @@ class MainActivity: Activity() {
         title.text=if(testing)"Test call" else label.first
         info.text=if(self!=null){if(muted)"Microphone muted" else self.status} else s.issue.ifEmpty{label.second}
         if(!live||testing)panel?.dismiss() else refreshPanel?.invoke(s)
-        val enabled=getSystemService(android.media.AudioManager::class.java).loud()
+        val enabled=VoiceService.current?.loud?:getSystemService(android.media.AudioManager::class.java).loud()
         val mine=live&&camera?.enabled==true
         val theirs=live&&!testing&&s.remoteVideo
         val front=camera?.front
@@ -372,7 +374,7 @@ class MainActivity: Activity() {
                 },size,size,0f,gap)
             }
             if(live)nav.put(button(R.drawable.ic_speaker,if(enabled)"Use earpiece" else "Use speaker",if(enabled)yellow else paper){
-                changeRoute();handler.postDelayed({render()},300)
+                VoiceService.current?.route()?:changeRoute();handler.postDelayed({render()},300)
             },size,size)
             nav.put(button(if(muted)R.drawable.ic_muted else R.drawable.ic_mic,if(muted)"Unmute" else "Mute",if(muted)yellow else paper){
                 if(self!=null){self.muted=!self.muted;render()} else VoiceService.current?.command("toggle")

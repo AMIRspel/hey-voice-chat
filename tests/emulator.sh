@@ -5,12 +5,12 @@ export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDR
 export ANDROID_USER_HOME=$HOME/.android
 export ANDROID_AVD_HOME=$HOME/.android/avd
 mkdir -p "$ANDROID_AVD_HOME"
-sdkmanager "emulator" "system-images;android-30;google_apis;x86_64" >/dev/null
-echo no | avdmanager create avd --path "$ANDROID_AVD_HOME/hey.avd" -n hey -k "system-images;android-30;google_apis;x86_64" --force
+sdkmanager "emulator" "system-images;android-${API:-30};google_apis;x86_64" >/dev/null
+echo no | avdmanager create avd --path "$ANDROID_AVD_HOME/hey.avd" -n hey -k "system-images;android-${API:-30};google_apis;x86_64" --force
 sudo chmod 666 /dev/kvm
 echo "avd.ini.encoding=UTF-8" > "$ANDROID_AVD_HOME/hey.ini"
 echo "path=$ANDROID_AVD_HOME/hey.avd" >> "$ANDROID_AVD_HOME/hey.ini"
-echo "target=android-30" >> "$ANDROID_AVD_HOME/hey.ini"
+echo "target=android-${API:-30}" >> "$ANDROID_AVD_HOME/hey.ini"
 ls "$ANDROID_AVD_HOME/hey.avd"
 adb start-server
 emulator -avd hey -no-window -no-snapshot -no-boot-anim -camera-front emulated -camera-back emulated -noaudio -gpu swiftshader > checks/boot.log 2>&1 &
@@ -25,9 +25,15 @@ sed -i 's/target?.onFrame(frame)/if(this === (org.webrtc.ContextUtils.getApplica
 mkdir -p server/hey/hey
 mv server/hey/voice.php server/hey/hey/
 php -S 127.0.0.1:8123 -t server >checks/server.log 2>&1 &
+# Only the guest owns a Telecom call. Both processes run on the same virtual phone.
+service=app/src/main/java/ir/amirspel/hey/VoiceService.kt
+cp "$service" /tmp/original.kt
+sed -i 's/if(!triedTelecom /if(false /' "$service"
 gradle assembleDebug
+cp /tmp/original.kt "$service"
 cp app/build/outputs/apk/debug/app-debug.apk /tmp/host.apk
 sed -i "s/applicationId 'ir.amirspel.hey'/applicationId 'ir.amirspel.guest'/" app/build.gradle
+sed -i '/val incoming=v.type==/a\            android.util.Log.i("HeyAudio",if(incoming)"rx="+delta("bytesReceived") else "tx="+delta("bytesSent"))' app/src/main/java/ir/amirspel/hey/Engine.kt
 gradle assembleDebug
 timeout 60 adb wait-for-device
 for i in {1..60}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
@@ -50,6 +56,20 @@ adb shell input tap 160 534
 sleep 14
 adb exec-out screencap -p >checks/call.png
 # The live stats and clock keep the UI hierarchy busy. Use the fixed 320x640 test device.
+adb shell input keyevent HOME
+sleep 9
+adb shell dumpsys telecom >checks/telecom.txt
+adb shell dumpsys activity services ir.amirspel.guest >checks/background.txt
+adb shell input keyevent KEYCODE_SLEEP
+sleep 12
+adb shell dumpsys power | grep 'mWakefulness=' >checks/lock.txt
+adb shell dumpsys activity services ir.amirspel.guest >checks/locked-service.txt
+adb logcat -d -s HeyAudio:I HeyCall:I >checks/audio.txt
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell am start -W -n ir.amirspel.guest/ir.amirspel.hey.MainActivity
+sleep 3
+adb exec-out screencap -p >checks/resumed.png
 adb shell input tap 231 60
 sleep 2
 adb exec-out screencap -p >checks/stats.png
@@ -90,3 +110,13 @@ test -f /tmp/muted
 grep -q '\[410\]' checks/server.log
 adb logcat -d -s HeyTest:I | grep -q "Remote frames decoded"
 adb logcat -d -s HeyTest:I | grep -q "Remote sink received frame"
+
+grep -q 'System call active' checks/audio.txt
+grep -q 'isForeground=true' checks/locked-service.txt
+python3 - <<'END'
+import re
+s=open("checks/audio.txt").read()
+for k in ["rx","tx"]:
+ values=[float(x) for x in re.findall(k+r"=([0-9.]+)",s)]
+ assert len(values)>=10 and all(n>0 for n in values[-7:]),values
+END

@@ -116,6 +116,10 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             poll()
         }catch(e:Exception){fail((e as? Failure)?.detail?:"Cannot start call. Check internet and the HTTPS server.")}
     }
+    fun hold(value:Boolean)=queue {
+        pc?.setAudioPlayout(!value)
+        pc?.setAudioRecording(!value)
+    }
     fun mute(value:Boolean){
         // Silencing capture must never wait for an HTTP poll.
         synchronized(micLock){
