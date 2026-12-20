@@ -162,6 +162,8 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
                     if(p.remoteDescription?.description!=d.description){
                         SDP().also{p.setRemoteDescription(it,d)}.waitFor()
                         if(s.guest)describe(false)
+                        // Keep the receiver owned by the connection, beyond the transient onTrack callback.
+                        p.receivers.mapNotNull { it.track() as? VideoTrack }.firstOrNull()?.addSink(app.remote)
                     }
                 }else if(msg.has("ice")){
                     p.addIceCandidate(IceCandidate(msg.optString("mid"),msg.getInt("index"),msg.getString("ice")))
@@ -220,9 +222,6 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             }
             else -> {}
         }
-    }
-    override fun onTrack(t:RtpTransceiver){
-        (t.receiver.track() as? VideoTrack)?.addSink(app.remote)
     }
     override fun onIceCandidate(c:IceCandidate)=queue {
         pending.add(JSONObject().put("ice",c.sdp).put("mid",c.sdpMid).put("index",c.sdpMLineIndex))

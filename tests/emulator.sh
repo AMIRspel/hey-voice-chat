@@ -20,7 +20,10 @@ sed -i 's/usesCleartextTraffic="false"/usesCleartextTraffic="true"/' app/src/mai
 sed -i '/^\$op=/a if($op==="create") file_put_contents("/tmp/room",$p["room"]);' server/hey/voice.php
 sed -i '/^\$op=/a if($op==="poll" && isset($p["stats"]["mic"]) && $p["stats"]["mic"]===0) touch("/tmp/muted");' server/hey/voice.php
 # Log decoded remote video in the debug-only test checkout.
-sed -i '/val prev_marker/d; /if(v.members\["kind"\]=="video"||/i\            if(v.type=="inbound-rtp" && n("framesDecoded")>0) android.util.Log.i("HeyTest","Remote frames decoded")' app/src/main/java/ir/amirspel/hey/Engine.kt
+sed -i '/if(v.members\["kind"\]=="video"||/i\            if(v.type=="inbound-rtp" && n("framesDecoded")>0) android.util.Log.i("HeyTest","Remote frames decoded")' app/src/main/java/ir/amirspel/hey/Engine.kt
+sed -i 's/target?.onFrame(frame)/if(this === (org.webrtc.ContextUtils.getApplicationContext() as Hey).remote) android.util.Log.i("HeyTest","Remote sink received frame");target?.onFrame(frame)/' app/src/main/java/ir/amirspel/hey/Camera.kt
+mkdir -p server/hey/hey
+mv server/hey/voice.php server/hey/hey/
 php -S 127.0.0.1:8123 -t server >checks/server.log 2>&1 &
 gradle assembleDebug
 cp app/build/outputs/apk/debug/app-debug.apk /tmp/host.apk
@@ -39,7 +42,7 @@ adb shell am start -W -n ir.amirspel.hey/.MainActivity
 sleep 3
 adb exec-out screencap -p >checks/home.png
 adb shell input tap 160 534
-sleep 5
+sleep 7
 adb exec-out screencap -p >checks/wait.png
 adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "http://127.0.0.1:8123/hey/#$(cat /tmp/room)" -n ir.amirspel.guest/ir.amirspel.hey.MainActivity
 sleep 2
@@ -63,3 +66,4 @@ adb exec-out screencap -p >checks/ended.png
 test -f /tmp/muted
 grep -q '\[410\]' checks/server.log
 adb logcat -d -s HeyTest:I | grep -q "Remote frames decoded"
+adb logcat -d -s HeyTest:I | grep -q "Remote sink received frame"
