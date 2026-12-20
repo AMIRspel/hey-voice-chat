@@ -11,7 +11,7 @@ import java.security.SecureRandom
 const val BASE = "https://amirspel.ir/hey/"
 fun token() = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
-data class State(val room:String="", val phase:String="idle", val guest:Boolean=false,
+data class State(val room:String="", val phase:String="idle", val guest:Boolean=false, val code:String="", val deadline:Long=0,
     val held:Boolean=false, val remoteVideo:Boolean=false, val muted:Boolean=false, val since:Long=0, val issue:String="",
     val mine:JSONObject=JSONObject(), val other:JSONObject=JSONObject())
 
@@ -85,10 +85,10 @@ class VoiceService: Service() {
     override fun onStartCommand(i: Intent?, flags:Int, id:Int):Int {
         when(i?.action) {
             "start" -> if(engine==null) {
-                val guest = i.getStringExtra("invite")
+                val code = i.getStringExtra("code").orEmpty()
                 session = token()
-                localMuted=guest!=null
-                val s = State(guest ?: token(),"starting",guest!=null,muted=localMuted)
+                localMuted=true
+                val s = State(token(),"starting",code.isNotEmpty(),code=code,muted=localMuted)
                 app.state=s
                 nm.createNotificationChannel(NotificationChannel("voice","Voice calls",NotificationManager.IMPORTANCE_LOW))
                 try {

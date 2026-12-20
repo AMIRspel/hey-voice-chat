@@ -17,10 +17,8 @@ import kotlin.math.*
 
 class MainActivity: Activity() {
     private val app get()=application as Hey
-    private var invite:String?=null
-    private var autoJoin=false
+    private var pendingCode:String?=null
     private var requestingPermission=false
-    private var resumed=false
     private val density get()=resources.displayMetrics.density
     private fun dp(value:Int)=(value*density).roundToInt()
     private lateinit var root:LinearLayout
@@ -99,7 +97,7 @@ class MainActivity: Activity() {
             return
         }
         if(test!=null||app.state.room.isNotEmpty())return
-        invite=null
+        pendingCode=null
         val self=SelfTest(app){if(test!=null)render()}
         test=self
         self.begin()
@@ -212,7 +210,7 @@ class MainActivity: Activity() {
         statsButton=button(R.drawable.ic_stats,"Call quality",paper,true){showStats()}
         head.put(statsButton,44,44)
         head.put(button(R.drawable.ic_help,"Help",paper,true){
-            AlertDialog.Builder(this).setTitle("Quick guide").setMessage("Start a call and allow microphone access. Share the link privately. Only the first friend to join can enter.\n\nOpen the link to join muted, or copy it and tap the paste icon beside Start a call. Tap the microphone to speak. Tap the speaker to change output. Your camera starts off. Tap the camera to send video. Drag your preview to move it. Tap the signal bars to see call quality. Leaving the app turns your camera off. Use the call notification to mute or hang up.").setPositiveButton("Got it",null).show()
+            AlertDialog.Builder(this).setTitle("Quick guide").setMessage("Create a call and give the four-digit code to one friend. The code works once and expires in 10 minutes. To join, tap Join call and enter the code. Both microphones start muted. Tap the microphone to speak. Tap the speaker to change output. Your camera starts off. Tap the camera to send video. Drag your preview to move it. Tap the signal bars to see call quality. Leaving the app turns your camera off. Use the call notification to mute or hang up.").setPositiveButton("Got it",null).show()
         },44,44,0f,7)
         root.put(head)
         topSpace=Space(this);root.put(topSpace,-1,12,1f)
@@ -250,9 +248,7 @@ class MainActivity: Activity() {
         foot.put(ImageView(this).apply{setImageResource(R.drawable.ic_lock)},15,15)
         footer=text("End-to-end encrypted",13,false,dim);foot.put(footer,-2,-2,0f,6)
         root.put(foot)
-        invite=savedInstanceState?.getString("invite")
-        autoJoin=savedInstanceState?.getBoolean("autoJoin")==true
-        receive(intent)
+        pendingCode=savedInstanceState?.getString("pendingCode")
         if(Build.VERSION.SDK_INT>=33&&!permission(POST_NOTIFICATIONS)&&!getPreferences(0).getBoolean("askedAtLaunch",false)){
             getPreferences(0).edit().putBoolean("askedAtLaunch",true).apply()
             requestingPermission=true
@@ -260,41 +256,60 @@ class MainActivity: Activity() {
         }
     }
     override fun onSaveInstanceState(out:Bundle){
-        out.putString("invite",invite)
-        out.putBoolean("autoJoin",autoJoin)
+        out.putString("pendingCode",pendingCode)
         super.onSaveInstanceState(out)
     }
-    private fun receive(i:Intent){
-        intent=Intent(this,MainActivity::class.java)
-        val room=when(i.action){
-            Intent.ACTION_SEND -> Invite.fromText(i.getCharSequenceExtra(Intent.EXTRA_TEXT))
-            Intent.ACTION_VIEW -> Invite.parse(i.data)
-            else -> return
+    private fun joinDialog(){
+        val dialog=Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val content=box().apply{
+            setPadding(dp(20),dp(26),dp(20),dp(18))
+            background=shape(cream,28)
         }
-        if(room==null){
-            Toast.makeText(this,"Incomplete invitation. Copy the full Hey link.",Toast.LENGTH_LONG).show()
-            return
+        content.put(text("Join call",26,true))
+        content.put(text("Enter the four-digit call code",15,false,dim),-1,42)
+        val input=EditText(this).apply{
+            inputType=android.text.InputType.TYPE_CLASS_NUMBER
+            imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            filters=arrayOf(android.text.InputFilter.LengthFilter(4))
+            gravity=Gravity.CENTER
+            textSize=34f
+            typeface=Typeface.MONOSPACE
+            letterSpacing=.24f
+            hint="0000"
+            setTextColor(ink)
+            setHintTextColor(0x44342f47)
+            background=shape(paper,18)
+            contentDescription="Call code"
+            layoutDirection=View.LAYOUT_DIRECTION_LTR
+            setSingleLine()
         }
-        acceptInvite(room)
-    }
-    private fun acceptInvite(room:String){
-        if(app.state.room.isNotEmpty()||test!=null){
-            if(app.state.room!=room)Toast.makeText(this,"End your current call before joining another.",Toast.LENGTH_LONG).show()
-            return
-        }
-        invite=room
-        autoJoin=true
-        app.state=State()
-        render()
-        maybeJoin()
-    }
-    private fun maybeJoin(){
-        if(resumed&&autoJoin&&invite!=null&&!requestingPermission&&app.state.room.isEmpty()&&test==null){
-            autoJoin=false
+        content.put(input,-1,76)
+        content.put(Space(this),-1,16)
+        fun submit(){
+            val code=input.text.mapNotNull{it.digitToIntOrNull()}.joinToString("")
+            if(code.length!=4){input.error="Enter four digits";return}
+            dialog.dismiss()
+            pendingCode=code
             startCall()
         }
+        input.setOnEditorActionListener { _,action,event->
+            if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE ||
+                (event?.keyCode==KeyEvent.KEYCODE_ENTER && event.action==KeyEvent.ACTION_DOWN)){
+                submit();true
+            }else false
+        }
+        content.put(button(R.drawable.ic_phone,"Join call",ink,wide=true){submit()},-1,58)
+        content.put(text("Cancel",15,true,dim).apply{setOnClickListener{dialog.dismiss()}},-1,48)
+        dialog.setContentView(content)
+        dialog.window?.apply{
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        dialog.show()
+        dialog.window?.setLayout(min(resources.displayMetrics.widthPixels-dp(32),dp(420)),-2)
+        input.requestFocus()
     }
-    override fun onNewIntent(i:Intent){super.onNewIntent(i);receive(i)}
     private val clock=object:Runnable{
         override fun run(){render();handler.postDelayed(this,1000)}
     }
@@ -304,10 +319,8 @@ class MainActivity: Activity() {
         volumeControlStream=android.media.AudioManager.STREAM_VOICE_CALL
         app.update={render()}
         clock.run()
-        resumed=true
-        maybeJoin()
     }
-    override fun onPause(){resumed=false;handler.removeCallbacks(clock);app.update=null;super.onPause()}
+    override fun onPause(){handler.removeCallbacks(clock);app.update=null;super.onPause()}
     override fun onStop(){
         endTest()
         panel?.dismiss()
@@ -322,13 +335,12 @@ class MainActivity: Activity() {
             requestPermissions(arrayOf(RECORD_AUDIO),1)
             return
         }
-        startForegroundService(Intent(this,VoiceService::class.java).setAction("start").putExtra("invite",invite))
-        invite=null
+        startForegroundService(Intent(this,VoiceService::class.java).setAction("start").putExtra("code",pendingCode))
+        pendingCode=null
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
         if(code==1||code==2)requestingPermission=false
-        if(code==2)maybeJoin()
         if(code==5&&requestingTest)beginTest()
         if(code==4&&pendingCamera!=null&&pendingCamera===camera){
             if(permission(CAMERA))camera?.start()
@@ -336,7 +348,7 @@ class MainActivity: Activity() {
             pendingCamera=null
         }
         if(code==1){
-            if(permission(RECORD_AUDIO)){ if(invite!=null){autoJoin=true;maybeJoin()}else startCall() }
+            if(permission(RECORD_AUDIO))startCall()
             else Toast.makeText(this,"Allow microphone access in Settings to call.",Toast.LENGTH_LONG).show()
         }
     }
@@ -348,7 +360,10 @@ class MainActivity: Activity() {
         val muted=self?.muted?:s.muted
         val elapsed=(SystemClock.elapsedRealtime()-s.since)/1000
         val label=when(s.phase){
-            "waiting" -> "You’re ready." to "Share your link with a friend."
+            "waiting" -> {
+                val left=((s.deadline-SystemClock.elapsedRealtime()+999)/1000).coerceAtLeast(0)
+                s.code to String.format(Locale.US,"Share this code with one friend.\nExpires in %02d:%02d",left/60,left%60)
+            }
             "starting" -> "Mic check" to "Starting your call…"
             "connecting" -> (if(s.since>0)"Reconnecting…" else "Connecting…") to "Checking the audio route…"
             "live" -> String.format(Locale.US,"%02d:%02d",elapsed/60,elapsed%60) to when{
@@ -358,7 +373,8 @@ class MainActivity: Activity() {
                 else -> "Connected"
             }
             "ended" -> (if(s.issue.isEmpty())"Call ended" else "Call failed") to ""
-            else -> if(invite!=null)"You’re invited." to "Join a private voice call." else "Just us two." to "Start a private voice call and share\nthe link with a friend."
+            else -> "Just us two." to "Create a code or enter one to talk."
+
         }
         title.text=if(testing)"Test call" else label.first
         info.text=if(self!=null){if(muted)"Microphone muted" else self.status} else s.issue.ifEmpty{label.second}
@@ -367,7 +383,7 @@ class MainActivity: Activity() {
         val mine=live&&camera?.enabled==true
         val theirs=live&&!testing&&s.remoteVideo
         val front=camera?.front
-        val key="${s.phase}:$enabled:$muted:$invite:$mine:$theirs:$front:$testing"
+        val key="${s.phase}:$enabled:$muted:${s.code}:$mine:$theirs:$front:$testing"
         if(layoutKey==key)return
         layoutKey=key
         val cfg=resources.configuration
@@ -387,6 +403,7 @@ class MainActivity: Activity() {
         bottomSpace.layoutParams=LinearLayout.LayoutParams(-1,dp(18),if(showing)0f else 1f)
         screens.layoutParams=LinearLayout.LayoutParams(-1,dp(155),1f)
         video(mine,theirs)
+        title.letterSpacing=if(s.phase=="waiting"&&!testing).14f else -.055f
         title.textSize=if(showing)26f else if(live)40f else min(48f,cfg.screenWidthDp*.12f)
         title.setPadding(0,dp(if(showing)10 else 20),0,dp(if(showing)1 else 7))
         info.textSize=if(live)15f else 17f
@@ -395,26 +412,22 @@ class MainActivity: Activity() {
         val pad=if(active)dp(8) else 0
         nav.setPadding(pad,pad,pad,pad)
         nav.removeAllViews()
+        nav.orientation=if(active)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         if(!active){
-            val action=if(invite!=null)"Join call" else if(s.phase=="ended")"New call" else "Start a call"
-            nav.put(button(R.drawable.ic_phone,action,ink,wide=true){startCall()},0,68,1f)
-            if(invite==null)nav.put(button(R.drawable.ic_copy,"Paste invite",paper,true){
-                val clip=getSystemService(ClipboardManager::class.java).primaryClip
-                val room=Invite.fromText(clip?.getItemAt(0)?.text)
-                if(room!=null)acceptInvite(room)
-                else Toast.makeText(this,"Copy a Hey invite link first.",Toast.LENGTH_LONG).show()
-            },52,52,0f,10)
+            nav.put(button(R.drawable.ic_phone,"Create call",ink,wide=true){pendingCode=null;startCall()},-1,58)
+            nav.put(Space(this),-1,10)
+            nav.put(button(R.drawable.ic_keypad,"Join call",lilac,wide=true){joinDialog()},-1,58)
         }else{
             val gap=((min(cfg.screenWidthDp-32,460)-16-4*54)/5).coerceIn(5,24)
             val size=if(cfg.screenWidthDp<320)46 else 54
             if(s.phase=="waiting"){
-                val url=Invite.url(s.room)
-                nav.put(button(R.drawable.ic_copy,"Copy link"){
-                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Hey",url))
-                    Toast.makeText(this,"Link copied",Toast.LENGTH_SHORT).show()
+                val code=s.code
+                nav.put(button(R.drawable.ic_copy,"Copy code"){
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Hey call code",code))
+                    Toast.makeText(this,"Code copied",Toast.LENGTH_SHORT).show()
                 },size,size)
-                nav.put(button(R.drawable.ic_share,"Share link",lilac){
-                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url),"Share link"))
+                nav.put(button(R.drawable.ic_share,"Share code",lilac){
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,code),"Share code"))
                 },size,size,0f,gap)
             }
             if(live)nav.put(button(R.drawable.ic_speaker,if(enabled)"Use earpiece" else "Use speaker",if(enabled)yellow else paper){

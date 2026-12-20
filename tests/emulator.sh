@@ -17,13 +17,11 @@ emulator -avd hey -no-window -no-snapshot -no-boot-anim -camera-front emulated -
 # Only change the disposable CI checkout. No production endpoint or signing credentials.
 sed -i 's|https://amirspel.ir/hey/|http://127.0.0.1:8123/hey/|' app/src/main/java/ir/amirspel/hey/VoiceService.kt
 sed -i 's/usesCleartextTraffic="false"/usesCleartextTraffic="true"/' app/src/main/AndroidManifest.xml
-sed -i '/^\$op=/a if($op==="create") file_put_contents("/tmp/room",$p["room"]);' server/hey/voice.php
-sed -i '/^\$op=/a if($op==="poll" && isset($p["stats"]["mic"]) && $p["stats"]["mic"]===0) touch("/tmp/muted");' server/hey/voice.php
+sed -i '/^echo json_encode/i if($op==="create") file_put_contents("/tmp/room",$code);' server/hey/index.php
+sed -i '/^echo json_encode/i if($op==="poll" && $i===1 && ($p["stats"]["mic"]??null)===0) touch("/tmp/muted");' server/hey/index.php
 # Log decoded remote video in the debug-only test checkout.
 sed -i '/if(v.members\["kind"\]=="video"||/i\            if(v.type=="inbound-rtp" && n("framesDecoded")>0) android.util.Log.i("HeyTest","Remote frames decoded")' app/src/main/java/ir/amirspel/hey/Engine.kt
 sed -i 's/target?.onFrame(frame)/if(this === (org.webrtc.ContextUtils.getApplicationContext() as Hey).remote) android.util.Log.i("HeyTest","Remote sink received frame");target?.onFrame(frame)/' app/src/main/java/ir/amirspel/hey/Camera.kt
-mkdir -p server/hey/hey
-mv server/hey/voice.php server/hey/hey/
 php -S 127.0.0.1:8123 -t server >checks/server.log 2>&1 &
 # Only the guest owns a Telecom call. Both processes run on the same virtual phone.
 service=app/src/main/java/ir/amirspel/hey/VoiceService.kt
@@ -47,16 +45,17 @@ adb install -g app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -W -n ir.amirspel.hey/.MainActivity
 sleep 3
 adb exec-out screencap -p >checks/home.png
-adb shell input tap 160 534
+adb shell input tap 160 487
 sleep 7
 adb exec-out screencap -p >checks/wait.png
-# Verify both public URL and package-targeted browser fallback. No Join tap.
-if [ "${API:-30}" = 35 ]; then
-  link="heyvoice://join/$(cat /tmp/room)"
-else
-  link="https://amirspel.ir/hey/?join=$(cat /tmp/room)"
-fi
-adb shell am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$link" -p ir.amirspel.guest
+adb shell am start -W -n ir.amirspel.guest/ir.amirspel.hey.MainActivity
+sleep 3
+adb shell input tap 160 550
+sleep 2
+adb shell input text "$(cat /tmp/room)"
+sleep 1
+adb exec-out screencap -p >checks/join-code.png
+adb shell input keyevent ENTER
 sleep 9
 test -f /tmp/muted
 adb exec-out screencap -p >checks/joined-muted.png

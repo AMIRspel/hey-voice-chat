@@ -19,7 +19,7 @@ private class SDP: SdpObserver {
 class Engine(private val app:Hey,private var s:State, val update:(State)->Unit): PeerConnection.Observer {
     private val worker=Executors.newSingleThreadScheduledExecutor()
     private val user=token()
-    private var endpoint=BASE+"voice.php"
+    private val endpoint=BASE+"index.php"
     val camera=Camera(app){on->
         queue { pending.add(JSONObject().put("camera",on)) }
         app.update?.invoke()
@@ -42,8 +42,10 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
         if(!closed) try { worker.execute { if(!closed) block() } } catch(_:RejectedExecutionException){}
     }
     private fun api(op:String,msg:JSONObject?=null): JSONObject {
-        val data=JSONObject().put("room",s.room).put("id",user).put("op",op).put("ack",ack)
+        val data=JSONObject().put("id",user).put("op",op).put("ack",ack)
             .put("msg",msg).put("stats",stats)
+        if(op=="join")data.put("code",s.code)
+        if(op!="create"&&op!="join")data.put("room",s.room)
         val c=URL(endpoint).openConnection() as HttpURLConnection
         val time=now()
         try {
@@ -53,15 +55,14 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             c.outputStream.use { it.write(data.toString().toByteArray()) }
             when(val code=c.responseCode){
                 200 -> {}
-                410 -> throw Failure(if(startAt==0L)"The link expired or the call ended." else "")
-                403 -> throw Failure("Room full or access denied.")
-                404 -> {
-                    if((op=="create"||op=="join")&&endpoint==BASE+"voice.php"){
-                        endpoint=BASE+"hey/voice.php"
-                        return api(op,msg)
-                    }
-                    throw Failure("Server not found. Extract Hey-host.zip in the domain root.")
-                }
+                410 -> throw Failure(when {
+                    op=="join" -> "Invalid, used or expired code. Ask for a new one."
+                    startAt==0L -> "Code expired. Create a new call."
+                    else -> ""
+                })
+                429 -> throw Failure("Too many attempts. Try again in a minute.")
+                403 -> throw Failure("Call access denied.")
+                404 -> throw Failure("Call server missing at /hey/index.php.")
                 else -> throw java.io.IOException("HTTP $code")
             }
             val response=JSONObject(c.inputStream.bufferedReader().use {it.readText()})
@@ -74,7 +75,11 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     fun start()=queue {
         try {
             val r=api(if(s.guest)"join" else "create")
-            if(!r.has("ready"))throw Failure("Update the call server.")
+            val room=r.optString("room")
+            val code=if(s.guest)"" else r.optString("code")
+            if(!room.matches(Regex("[a-f0-9]{48}"))||(!s.guest&&!code.matches(Regex("[0-9]{4}"))))
+                throw Failure("Update the call server.")
+            s=s.copy(room=room,code=code,deadline=now()+r.getLong("ttl")*1000)
             val servers=mutableListOf("stun:stun.l.google.com:19302","stun:stun.cloudflare.com:3478").map {
                 PeerConnection.IceServer.builder(it).createIceServer()
             }.toMutableList()
@@ -151,7 +156,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             val p=pc!!
             if(r.getBoolean("ready")&&startAt==0L){
                 startAt=now();retryAt=startAt
-                emit(s.copy(phase="connecting"))
+                emit(s.copy(phase="connecting",code=""))
                 if(!s.guest)describe(true)
             }
             val messages=r.getJSONArray("messages")
@@ -222,7 +227,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
         when(state){
             PeerConnection.PeerConnectionState.CONNECTED -> emit(s.copy(phase="live",since=if(s.since==0L)now() else s.since,issue=""))
             PeerConnection.PeerConnectionState.FAILED,PeerConnection.PeerConnectionState.DISCONNECTED -> if(s.phase=="live"){
-                startAt=now();retryAt=startAt-11000;emit(s.copy(phase="connecting"))
+                startAt=now();retryAt=startAt-11000;emit(s.copy(phase="connecting",code=""))
             }
             else -> {}
         }

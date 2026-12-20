@@ -1,5 +1,0 @@
-Options -Indexes
-DirectoryIndex index.html
-<FilesMatch "^(?!(?:voice\.php|index\.html)$).+">
-    Require all denied
-</FilesMatch>
