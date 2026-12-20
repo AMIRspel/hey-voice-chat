@@ -1,11 +1,17 @@
 # Hey
 
-Private two-person Android voice calls. Kotlin, native WebRTC and a microphone foreground service. Android 8+. No browser client.
+Native Android one-to-one WebRTC calls with a four-digit code, optional video, Android Telecom controls and an offline self-test. Both phones need Hey 2 or later. Android 8+.
 
-## Deployment
+## Installation
 
-- Use the contents of server/ at the HTTPS document root of amirspel.ir. Retain the hidden directories and files. Retire any previous web client under /hey/. Merge existing Digital Asset Links records if necessary.
-- Use PHP 8.2+ with a writable temporary directory and file locking. Do not cache POST requests. Invites use https://amirspel.ir/hey/?join= followed by a random room ID. Old fragment links are accepted too. Keep query strings out of access logs and analytics. The /hey/index.html fallback and /hey/.htaccess must be deployed together. The landing page only opens the app or copies the link. Direct Android links require the signing certificate in /.well-known/assetlinks.json. Share the URL as plain text to Hey if an in-app browser captures the tap.
-- The server exchanges connection details and live network metrics, not audio. It does not authenticate device identities. Treat invitations as bearer secrets. Protect the endpoint with hosting rate limits. Optional TURN REST credentials use HEY_TURN_URLS (comma-separated) and HEY_TURN_SECRET on the server only. Use quotas before enabling paid relays.
-- A push to main runs the signed release workflow. Download one APK (ARM64, ARMv7 or Universal) from the latest GitHub Release or the Hey-Android workflow artifact. Choose Universal if unsure. Tap the signal icon for host ping and packet loss. Keep the signing key private and backed up. HEY_KEY contains the base64 PKCS12 keystore (alias hey), HEY_PASS the password. Replacing it breaks upgrade compatibility and requires updating assetlinks.json.
-- Run python3 tests/check_server.py for PHP integration tests. Manually run Android call test in Actions for a two-app emulator smoke test with disposable debug packages and local signaling. Check microphone quality, notification controls and screen-off operation on two physical devices.
+1. Use the Android installers from [Releases](https://github.com/AMIRspel/hey-voice-chat/releases). Choose ARM64 for recent phones or Universal if unsure.
+2. On the server, create the directory public_html/hey in the document root of amirspel.ir. Retire the previous Hey backend, including its old .htaccess. Upload only server/hey/index.php to public_html/hey/index.php. Do not copy anything to the domain root. No database or app-link verification is needed.
+3. Enable HTTPS and PHP 8.2+ with a writable private temporary directory and file locking. Allow JSON POSTs without caching, challenges or redirects. GET https://amirspel.ir/hey/index.php should return JSON with version 2 and ready true.
+4. Choose **Create call** on one phone and **Join call** on the other. Enter all four digits, including any leading zero. The first guest consumes the code. Tap the mic to speak and the camera to send video.
+
+## Privacy and operation
+
+- Anyone with the code can join first. Share it privately. Short codes cannot verify identity. Both users start muted with cameras off. An unclaimed code expires after 10 minutes. A connected call can last up to 24 hours. An inactive room expires after 30 minutes. Temporary state is cleaned up when calls end and new calls are created.
+- Requests to join are limited to 10 per minute per IP, creation to 12. Under shared carrier NAT multiple devices may share that budget. An independent random session identifier and per-device tokens are required for signaling. The server stores signaling messages and call metrics, not media.
+- Optional TURN REST settings use HEY_TURN_URLS (comma-separated) and HEY_TURN_SECRET on the server. Limit relay usage before enabling paid services.
+- Run python3 tests/check_server.py to check the PHP backend. The Android call test workflow uses a temporary local server with two isolated debug apps. Release builds on main require HEY_KEY (base64 PKCS12, alias hey) and HEY_PASS in repository secrets. Keep these private for upgrade compatibility.
