@@ -5,46 +5,62 @@ import android.graphics.*
 import android.view.View
 import kotlin.math.*
 
-// Small hand-drawn accents orbit the two original headset characters.
 class CallArt(context:Context):View(context){
-    private val brush=Paint(Paint.ANTI_ALIAS_FLAG).apply{strokeJoin=Paint.Join.ROUND;strokeCap=Paint.Cap.ROUND}
-    private val heart=Path().apply{
-        moveTo(0f,9f);cubicTo(-22f,-4f,-7f,-16f,0f,-6f)
-        cubicTo(7f,-16f,22f,-4f,0f,9f)
-    }
-    private val star=Path().apply{
-        moveTo(0f,-12f);quadTo(1f,-1f,10f,0f);quadTo(1f,1f,0f,12f)
-        quadTo(-1f,1f,-10f,0f);quadTo(-1f,-1f,0f,-12f)
-    }
-    private val ink=0xff1b1917.toInt()
-    private val colors=intArrayOf(0xffff7590.toInt(),0xffffda40.toInt(),0xffbba4ff.toInt(),0xff69d6bb.toInt())
     var quiet=false
+    var live=false
+    var waiting=false
+    private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{strokeCap=Paint.Cap.ROUND}
+    private val path=Path()
+    private val glow=RadialGradient(0f,0f,123f,intArrayOf(0xff102756.toInt(),0xff0a2156.toInt(),0x50103897,0x0007163a),floatArrayOf(0f,.45f,.68f,1f),Shader.TileMode.CLAMP)
+    private val pulse=LinearGradient(-94f,-90f,85f,96f,intArrayOf(0xff1552ff.toInt(),0xff54d9ff.toInt(),0xff267aff.toInt(),0xff2444fc.toInt(),0xff68dfff.toInt()),null,Shader.TileMode.CLAMP)
+    private val angles=DoubleArray(161){2*PI*it/160}
+    private val x=angles.map{cos(it).toFloat()}
+    private val y=angles.map{sin(it).toFloat()}
+    private val bars=intArrayOf(5,15,28,12,35,22,10,18,5)
     override fun onDraw(c:Canvas){
-        val animated=android.animation.ValueAnimator.areAnimatorsEnabled()
-        val t=if(animated)(android.os.SystemClock.uptimeMillis()%120000)/1000f else 0f
+        val motion=android.animation.ValueAnimator.areAnimatorsEnabled()
+        val t=if(motion)(android.os.SystemClock.uptimeMillis()%120000)*PI/60000 else 0.0
+        val scale=min(width/312f,height/248f)
         c.save()
-        c.scale(width/360f,height/150f)
-        for(i in 0..11){
-            val side=if(i<6)1 else -1
-            val k=i%6
-            val x=if(side==1)23f else 337f
-            c.save()
-            c.translate(x+side*(k%2*34+4*sin(2*t+i)),23f+k*20+5*cos(2*t+i))
-            c.rotate(14*sin(2*t+i))
-            val scale=.75f+.16f*sin(t*3+i)
-            c.scale(scale,scale)
-            val path=if(i%3==0)heart else star
-            brush.style=Paint.Style.FILL;brush.color=colors[i%4];c.drawPath(path,brush)
-            brush.style=Paint.Style.STROKE;brush.strokeWidth=2.2f;brush.color=ink;c.drawPath(path,brush)
-            c.restore()
+        c.translate(width/2f,height/2f)
+        c.scale(scale,scale)
+        paint.style=Paint.Style.FILL
+        paint.shader=glow
+        c.drawCircle(0f,0f,123f,paint)
+        paint.shader=null
+        paint.color=0x6774baff
+        for(i in 0 until 96){
+            val a=i*2.39996+t*.9
+            val radius=105+((i*37)%57)
+            val h=radius*sin(a)
+            if(abs(h)<115)c.drawCircle((radius*cos(a)).toFloat(),h.toFloat(),if(i%6==0)1.1f else .55f,paint)
         }
-        brush.strokeWidth=3.5f
-        for(i in -4..4){
-            val h=if(quiet)1f else 2f+abs(sin(t*5+i))*(8-abs(i))
-            brush.color=colors[abs(i)%4]
-            c.drawLine(180f+6*i,137-h,180f+6*i,137+h,brush)
+        paint.style=Paint.Style.STROKE
+        paint.shader=pulse
+        val spin=t*if(waiting)6 else 3
+        for(k in 0..35){
+            val u=k/35.0
+            path.rewind()
+            for(i in angles.indices){
+                val a=angles[i]
+                val r=(82+14*sin(3*a+spin+u*3)+8*cos(5*a-spin*2+u*2)+11*(u-.5)+4*sin(2*a+spin)).toFloat()
+                if(i==0)path.moveTo(r,0f) else path.lineTo(x[i]*r,y[i]*r)
+            }
+            path.close()
+            paint.strokeWidth=if(k%7==0)1.45f else .8f
+            paint.alpha=if(k==0||k==35)235 else 102
+            c.drawPath(path,paint)
+        }
+        paint.alpha=255
+        paint.shader=null
+        paint.color=0xffe6f6ff.toInt()
+        paint.strokeWidth=5.5f
+        for(i in bars.indices){
+            val h=(bars[i]*(if(live&&quiet).19 else .73+.26*sin(t*(if(live)88 else 39)+i*1.6))).toFloat()
+            val dx=(i-4)*10f
+            c.drawLine(dx,-h,dx,h,paint)
         }
         c.restore()
-        if(animated&&isShown)postInvalidateDelayed(50)
+        if(motion&&isShown)postInvalidateDelayed(45)
     }
 }

@@ -45,6 +45,11 @@ adb install -g app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -W -n ir.amirspel.hey/.MainActivity
 sleep 3
 adb exec-out screencap -p >checks/home.png
+adb shell wm size 412x892
+sleep 3
+adb exec-out screencap -p >checks/home-large.png
+adb shell wm size 320x640
+sleep 3
 adb shell input tap 160 487
 sleep 7
 adb exec-out screencap -p >checks/wait.png
@@ -102,7 +107,7 @@ adb pull /sdcard/question.xml checks/question.xml
 coords=$(python3 - <<'PY'
 import re,xml.etree.ElementTree as ET
 for v in ET.parse("checks/question.xml").iter():
- if v.get("text","").lower()=="start test":
+ if v.get("text","").lower()=="start test" or v.get("content-desc","").lower()=="start test":
   a,b,c,d=map(int,re.findall(r'\d+',v.get("bounds")))
   print((a+c)//2,(b+d)//2)
   break

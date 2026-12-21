@@ -10,7 +10,7 @@ android {
         minSdk 26
         targetSdk 35
         versionCode = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
-        versionName = '2.0.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '0')
+        versionName = '2.1.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '0')
     }
     splits {
         abi {
@@ -39,5 +39,4 @@ dependencies {
     implementation 'androidx.core:core-telecom:1.0.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
     implementation 'io.github.webrtc-sdk:android:144.7559.14'
-    implementation 'com.caverock:androidsvg-aar:1.4'
 }
