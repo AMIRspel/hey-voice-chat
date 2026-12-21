@@ -29,7 +29,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     private var pc:PeerConnection?=null
     private var source:AudioSource?=null
     private val micLock=Any()
-    private var muted=s.muted
+    @Volatile private var muted=s.muted
     private var track:AudioTrack?=null
     private val pending=ArrayDeque<JSONObject>()
     private val stats=JSONObject()
@@ -90,6 +90,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             }
             val adm=org.webrtc.audio.JavaAudioDeviceModule.builder(app)
                 .setAudioSource(android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setSamplesReadyCallback { samples -> if(!muted)app.meter.pcm(samples.data) }
                 .setUseLowLatency(true).createAudioDeviceModule()
             val f=try {
                 PeerConnectionFactory.builder().setAudioDeviceModule(adm)

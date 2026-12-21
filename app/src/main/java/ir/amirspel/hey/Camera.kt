@@ -31,7 +31,7 @@ class Camera(private val app:Hey, private val changed:(Boolean)->Unit) {
         video.addSink(app.local)
         val sender=p?.addTrack(video,listOf("hey")) ?: return
         val params=sender.parameters
-        params.encodings.forEach{it.maxBitrateBps=850000;it.maxFramerate=24}
+        params.encodings.forEach{it.maxBitrateBps=2500000;it.maxFramerate=30}
         sender.setParameters(params)
     }
     fun start(){
@@ -58,7 +58,7 @@ class Camera(private val app:Hey, private val changed:(Boolean)->Unit) {
             device=camera
             helper=SurfaceTextureHelper.create("HeyCamera",app.egl.eglBaseContext)
             camera.initialize(helper,app,source!!.capturerObserver)
-            camera.startCapture(640,480,24)
+            camera.startCapture(1280,720,30)
             track?.setEnabled(true)
             changed(true)
         }catch(e:Exception){failed()}

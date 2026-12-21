@@ -69,5 +69,5 @@ jobs:
           else
             gh release create "$tag" Hey-*.apk --target "$GITHUB_SHA" \
               --title "Hey 2.1.$GITHUB_RUN_NUMBER" \
-              --notes "Midnight blue redesign with animated voice art, new controls and redesigned code and video screens. Update both phones. Install one APK on Android 8 or later. Choose arm64-v8a for 64-bit ARM, armeabi-v7a for 32-bit ARM, or Universal if unsure."
+              --notes "Immersive fullscreen, live microphone level and adaptive 720p video. Update both phones. Install one APK on Android 8 or later. Choose arm64-v8a for 64-bit ARM, armeabi-v7a for 32-bit ARM, or Universal if unsure."
           fi

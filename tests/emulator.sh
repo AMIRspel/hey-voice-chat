@@ -50,12 +50,12 @@ sleep 3
 adb exec-out screencap -p >checks/home-large.png
 adb shell wm size 320x640
 sleep 3
-adb shell input tap 160 487
+adb shell input tap 160 488
 sleep 7
 adb exec-out screencap -p >checks/wait.png
 adb shell am start -W -n ir.amirspel.guest/ir.amirspel.hey.MainActivity
 sleep 3
-adb shell input tap 160 550
+adb shell input tap 160 556
 sleep 2
 adb shell input text "$(cat /tmp/room)"
 sleep 1
@@ -64,7 +64,7 @@ adb shell input keyevent ENTER
 sleep 9
 test -f /tmp/muted
 adb exec-out screencap -p >checks/joined-muted.png
-adb shell input tap 125 540
+adb shell input tap 125 553
 sleep 14
 adb exec-out screencap -p >checks/call.png
 # The live stats and clock keep the UI hierarchy busy. Use the fixed 320x640 test device.
@@ -82,25 +82,25 @@ adb shell wm dismiss-keyguard
 adb shell am start -W -n ir.amirspel.guest/ir.amirspel.hey.MainActivity
 sleep 3
 adb exec-out screencap -p >checks/resumed.png
-adb shell input tap 231 60
+adb shell input tap 231 38
 sleep 2
 adb exec-out screencap -p >checks/stats.png
 adb shell input keyevent BACK
 sleep 1
-adb shell input tap 125 540
+adb shell input tap 125 553
 sleep 5
 adb exec-out screencap -p >checks/muted.png
-adb shell input tap 54 537
+adb shell input tap 54 553
 sleep 2
-adb shell input tap 193 540
+adb shell input tap 193 553
 sleep 12
 adb exec-out screencap -p >checks/video.png
-adb shell input tap 193 540
+adb shell input tap 193 553
 sleep 3
-adb shell input tap 256 537
+adb shell input tap 256 553
 sleep 6
 adb exec-out screencap -p >checks/ended.png
-adb shell input swipe 38 60 38 60 1200
+adb shell input swipe 38 38 38 38 1200
 sleep 2
 adb shell uiautomator dump /sdcard/question.xml
 adb pull /sdcard/question.xml checks/question.xml

@@ -51,6 +51,7 @@ class SelfTest(private val app:Hey, private val changed:()->Unit) {
                         if(seconds!=remaining){remaining=seconds;report("Speak now · "+seconds+"s")}
                         val n=mic.read(samples,pos,minOf(800,samples.size-pos))
                         check(n>0)
+                        app.meter.shorts(samples,pos,n)
                         pos+=n
                     }
                     mic.stop()

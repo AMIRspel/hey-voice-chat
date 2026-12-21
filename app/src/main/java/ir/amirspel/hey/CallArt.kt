@@ -20,10 +20,17 @@ class CallArt(context:Context):View(context){
     override fun onDraw(c:Canvas){
         val motion=android.animation.ValueAnimator.areAnimatorsEnabled()
         val t=if(motion)(android.os.SystemClock.uptimeMillis()%120000)*PI/60000 else 0.0
+        val level=if(live&&!quiet)(context.applicationContext as Hey).meter.level() else 0f
         val scale=min(width/312f,height/248f)
         c.save()
         c.translate(width/2f,height/2f)
         c.scale(scale,scale)
+        if(level>0f){
+            paint.style=Paint.Style.STROKE
+            paint.color=0xff41ebca.toInt()
+            paint.strokeWidth=1f+level*3f
+            c.drawCircle(0f,0f,110f+8f*level,paint)
+        }
         paint.style=Paint.Style.FILL
         paint.shader=glow
         c.drawCircle(0f,0f,123f,paint)
@@ -53,10 +60,10 @@ class CallArt(context:Context):View(context){
         }
         paint.alpha=255
         paint.shader=null
-        paint.color=0xffe6f6ff.toInt()
+        paint.color=if(level>0f)0xff54ffdc.toInt() else 0xffe6f6ff.toInt()
         paint.strokeWidth=5.5f
         for(i in bars.indices){
-            val h=(bars[i]*(if(live&&quiet).19 else .73+.26*sin(t*(if(live)88 else 39)+i*1.6))).toFloat()
+            val h=if(live)1f+bars[i]*level*(.8f+.2f*sin(t*130+i*1.6).toFloat()) else (bars[i]*(.73+.26*sin(t*39+i*1.6))).toFloat()
             val dx=(i-4)*10f
             c.drawLine(dx,-h,dx,h,paint)
         }

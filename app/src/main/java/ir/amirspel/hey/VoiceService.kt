@@ -16,6 +16,7 @@ data class State(val room:String="", val phase:String="idle", val guest:Boolean=
     val mine:JSONObject=JSONObject(), val other:JSONObject=JSONObject())
 
 class Hey: Application() {
+    val meter=MicMeter()
     val egl by lazy { org.webrtc.EglBase.create() }
     val local=DisplaySink()
     val remote=DisplaySink()

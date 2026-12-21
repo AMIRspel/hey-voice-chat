@@ -90,6 +90,20 @@ class MainActivity: Activity() {
             else -> blend(fill,navy,radius,edge)
         }
         b.background=RippleDrawable(android.content.res.ColorStateList.valueOf(0x4467beff),bg,null)
+        if(icon==R.drawable.ic_mic){
+            val ring=GradientDrawable().apply{cornerRadius=dp(radius).toFloat()}
+            b.foreground=ring
+            b.post(object:Runnable{
+                override fun run(){
+                    if(!b.isAttachedToWindow)return
+                    if(b.isShown && b.windowVisibility==View.VISIBLE){
+                        val level=app.meter.level()
+                        ring.setStroke(if(level>0f)dp(2)+(dp(4)*level).toInt() else 0,0xff41ebca.toInt())
+                    }
+                    b.postDelayed(this,50)
+                }
+            })
+        }
         b.contentDescription=label
         val size=if(header)21 else 24
         if(wide)b.setPadding(dp(18),0,dp(16),0)
@@ -258,10 +272,27 @@ class MainActivity: Activity() {
         screens.alpha=0f;screens.animate().alpha(1f).setDuration(200).start()
     }
     private fun permission(p:String)=checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
+    private fun immersive(){
+        if(Build.VERSION.SDK_INT>=30){
+            window.insetsController?.apply{
+                systemBarsBehavior=WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsets.Type.systemBars())
+            }
+        }else{
+            window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
+    }
+    override fun onWindowFocusChanged(focused:Boolean){
+        super.onWindowFocusChanged(focused)
+        if(focused)immersive()
+    }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         window.statusBarColor=night;window.navigationBarColor=night
-        window.decorView.systemUiVisibility=0
+        immersive()
         val scroll=ScrollView(this).apply{
             isFillViewport=true
             background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(night,0xff08152b.toInt(),night))
