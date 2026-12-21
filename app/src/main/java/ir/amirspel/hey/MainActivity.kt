@@ -292,7 +292,6 @@ class MainActivity: Activity() {
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         window.statusBarColor=night;window.navigationBarColor=night
-        immersive()
         val scroll=ScrollView(this).apply{
             isFillViewport=true
             background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(night,0xff08152b.toInt(),night))
@@ -306,6 +305,7 @@ class MainActivity: Activity() {
         root.setPadding(margin,dp(14),margin,dp(20))
         scroll.addView(root,FrameLayout.LayoutParams(-1,-2))
         setContentView(scroll)
+        immersive()
         val head=box(true)
         head.put(ImageView(this).apply{
             setImageResource(R.drawable.logo)

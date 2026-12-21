@@ -40,6 +40,7 @@ adb shell wm size 320x640
 adb shell wm density 160
 adb shell input keyevent 82
 adb reverse tcp:8123 tcp:8123
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb install -g /tmp/host.apk
 adb install -g app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -W -n ir.amirspel.hey/.MainActivity
