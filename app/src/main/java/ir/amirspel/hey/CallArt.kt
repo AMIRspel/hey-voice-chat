@@ -45,8 +45,9 @@ class CallArt(context:Context):View(context){
         paint.style=Paint.Style.STROKE
         paint.shader=pulse
         val spin=t*if(waiting)6 else 3
-        for(k in 0..35){
-            val u=k/35.0
+        val strands=if(live)18 else 35
+        for(k in 0..strands){
+            val u=k/strands.toDouble()
             path.rewind()
             for(i in angles.indices){
                 val a=angles[i]
@@ -55,7 +56,7 @@ class CallArt(context:Context):View(context){
             }
             path.close()
             paint.strokeWidth=if(k%7==0)1.45f else .8f
-            paint.alpha=if(k==0||k==35)235 else 102
+            paint.alpha=if(k==0||k==strands)235 else 102
             c.drawPath(path,paint)
         }
         paint.alpha=255
@@ -68,6 +69,6 @@ class CallArt(context:Context):View(context){
             c.drawLine(dx,-h,dx,h,paint)
         }
         c.restore()
-        if(motion&&isShown)postInvalidateDelayed(45)
+        if(motion&&isShown)postInvalidateDelayed(if(live && level==0f)90L else 45L)
     }
 }

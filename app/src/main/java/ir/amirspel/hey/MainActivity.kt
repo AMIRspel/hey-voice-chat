@@ -494,6 +494,8 @@ class MainActivity: Activity() {
             "connecting" -> (if(s.since>0)"Reconnecting…" else "Connecting…") to "Checking the audio route…"
             "live" -> String.format(Locale.US,"%02d:%02d",elapsed/60,elapsed%60) to when{
                 s.held -> "On hold"
+                s.mine.optInt("outputGap")==1 -> "Restoring audio output…"
+                s.mine.optInt("stalled")==1 -> "Restoring incoming audio…"
                 s.muted -> "Muted · Tap the mic to speak"
                 s.other.optInt("mic",1)==0 -> "Friend muted"
                 else -> "Connected"
@@ -638,6 +640,7 @@ class MainActivity: Activity() {
                 else -> "Paused"
             }
             hint.text=when{
+                s.mine.optInt("outputGap")==1 -> "Restoring audio output…"
                 s.mine.optBoolean("limited") && camera?.enabled==true -> "Video reduced to protect audio"
                 s.mine.optInt("stalled")==1 -> "Restoring incoming audio…"
                 s.other.optInt("stalled")==1 -> "Friend is missing audio"

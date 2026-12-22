@@ -30,6 +30,7 @@ sed -i '/val expected=t-peerAt/i\        if(s.guest && !injected && t-s.since>50
 sed -i '/lastRecovery=t$/a\            android.util.Log.i("HeyTest","Audio stall detected")' "$engine"
 sed -i '/^echo json_encode/i if($op==="poll" && $i===1 && !empty($p["batch"]) && !file_exists("/tmp/lost")){touch("/tmp/lost");failCall(503);}' server/hey/index.php
 sed -i '/lastRemoteSdp=d.description/i\                        if(lastRemoteSdp.isNotEmpty())android.util.Log.i("HeyTest","Restart negotiated")' "$engine"
+sed -i '/stats.put("fec"/a\        android.util.Log.i("HeyTest","FEC advertised="+stats.optBoolean("fec")+" cap="+stats.optInt("target"))' "$engine"
 sed -i '/val loss=peer.optDouble/i\        if(s.guest && !limited && !stats.has("limited"))peer.put("loss",6.0)' "$engine"
 sed -i '/limited=poor/a\                android.util.Log.i("HeyTest","Video limited="+limited)' "$engine"
 php -S 127.0.0.1:8123 -t server >checks/server.log 2>&1 &
@@ -37,7 +38,9 @@ php -S 127.0.0.1:8123 -t server >checks/server.log 2>&1 &
 service=app/src/main/java/ir/amirspel/hey/VoiceService.kt
 cp "$service" /tmp/original.kt
 sed -i 's/if(!triedTelecom /if(false /' "$service"
+sed -i 's/getBoolean("stable",false)/getBoolean("stable",true)/' "$engine"
 gradle assembleDebug
+sed -i 's/getBoolean("stable",true)/getBoolean("stable",false)/' "$engine"
 cp /tmp/original.kt "$service"
 cp app/build/outputs/apk/debug/app-debug.apk /tmp/host.apk
 sed -i "s/applicationId 'ir.amirspel.hey'/applicationId 'ir.amirspel.guest'/" app/build.gradle
@@ -135,6 +138,8 @@ adb logcat -d -s HeyTest:I | grep -q "Remote frames decoded"
 adb logcat -d -s HeyTest:I | grep -q "Remote sink received frame"
 
 adb logcat -d -s HeyTest:I >checks/recovery.txt
+grep -q 'FEC advertised=true cap=24' checks/recovery.txt
+grep -q 'FEC advertised=true cap=40' checks/recovery.txt
 grep -q 'Audio stall detected' checks/recovery.txt
 grep -q '\[503\]' checks/server.log
 grep -q 'Restart negotiated' checks/recovery.txt

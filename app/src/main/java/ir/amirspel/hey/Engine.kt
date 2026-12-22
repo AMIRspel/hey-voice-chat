@@ -24,6 +24,8 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     private var nextPoll:ScheduledFuture<*>?=null
     private var audioSender:RtpSender?=null
     @Volatile private var captureAt=0L
+    @Volatile private var playbackAt=0L
+    private var lastPlaybackReset=0L
     private var lastReceive=0L
     private var lastRecovery=0L
     private var lastCaptureReset=0L
@@ -130,6 +132,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             val adm=org.webrtc.audio.JavaAudioDeviceModule.builder(app)
                 .setAudioSource(android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setSamplesReadyCallback { samples -> if(!muted){captureAt=now();app.meter.pcm(samples.data)} }
+                .setPlaybackSamplesReadyCallback { playbackAt=now() }
                 .setUseLowLatency(false).createAudioDeviceModule()
             val f=try {
                 PeerConnectionFactory.builder().setAudioDeviceModule(adm)
@@ -155,8 +158,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             audioSender=audio
             val audioParams=audio.parameters
             audioParams.encodings.forEach { it.bitratePriority=4.0;it.maxBitrateBps=if(stable)24000 else 40000 }
-            audio.setParameters(audioParams)
-            stats.put("target",if(stable)24 else 40)
+            if(audio.setParameters(audioParams))stats.put("target",if(stable)24 else 40)
             videoSender=camera.prepare(f,p)
             stats.put("mic",if(muted)0 else 1)
             emit(s.copy(phase=if(s.guest)"connecting" else "waiting"))
@@ -170,6 +172,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     fun hold(value:Boolean)=queue {
         onHold=value
         lastReceive=now()
+        lastPlaybackReset=now()
         pc?.setAudioPlayout(!value)
         pc?.setAudioRecording(!value)
     }
@@ -188,6 +191,8 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
         if(offer)p.createOffer(maker,MediaConstraints()) else p.createAnswer(maker,MediaConstraints())
         val desc=maker.waitFor()!!
         SDP().also { p.setLocalDescription(it,desc) }.waitFor()
+        // Advertise the native codec capabilities without rewriting WebRTC SDP.
+        stats.put("fec",desc.description.contains("useinbandfec=1"))
         pending.add(JSONObject().put("sdp",desc.description))
     }
     private fun schedule(delay:Long){
@@ -353,6 +358,14 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             pc?.setAudioRecording(false)
             pc?.setAudioRecording(true)
             lastCaptureReset=t
+        }
+        // Device output stopped while fresh RTP is still arriving. Leave ICE alone.
+        val outputGap=t-maxOf(playbackAt,s.since)>3500 && t-lastReceive<1500
+        stats.put("outputGap",if(outputGap)1 else 0)
+        if(outputGap && (lastPlaybackReset==0L || t-lastPlaybackReset>20000)){
+            lastPlaybackReset=t
+            pc?.setAudioPlayout(false)
+            pc?.setAudioPlayout(true)
         }
         // Never treat silence, a muted microphone or stale peer stats as a dead route.
         val expected=t-peerAt<6500 && s.other.optInt("age",99)<6 &&
