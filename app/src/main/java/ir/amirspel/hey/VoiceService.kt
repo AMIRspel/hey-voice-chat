@@ -80,7 +80,22 @@ class VoiceService: Service() {
             .setAudioAttributes(android.media.AudioAttributes.Builder()
                 .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setOnAudioFocusChangeListener { }.build()
+            .setOnAudioFocusChangeListener { change ->
+                if(manualAudio && engine!=null){
+                    if(change==AudioManager.AUDIOFOCUS_GAIN){
+                        sound.mode=AudioManager.MODE_IN_COMMUNICATION
+                        held=false
+                        engine?.hold(false)
+                        updateMic()
+                    }else if(change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT){
+                        held=true
+                        engine?.hold(true)
+                        updateMic()
+                    }else if(change==AudioManager.AUDIOFOCUS_LOSS){
+                        end("Another app took audio focus.")
+                    }
+                }
+            }.build()
     }
     override fun onBind(i: Intent?) = null
     override fun onStartCommand(i: Intent?, flags:Int, id:Int):Int {

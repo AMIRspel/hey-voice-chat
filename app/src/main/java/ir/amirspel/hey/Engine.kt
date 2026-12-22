@@ -17,11 +17,40 @@ private class SDP: SdpObserver {
     fun waitFor()=result.get(8,TimeUnit.SECONDS)
 }
 class Engine(private val app:Hey,private var s:State, val update:(State)->Unit): PeerConnection.Observer {
+    private val http=Executors.newSingleThreadExecutor()
+    private var batched=false
+    private var accepted=0L
+    private var busy=false
+    private var nextPoll:ScheduledFuture<*>?=null
+    private var audioSender:RtpSender?=null
+    @Volatile private var captureAt=0L
+    private var lastReceive=0L
+    private var lastRecovery=0L
+    private var lastCaptureReset=0L
+    private var micEnabledAt=0L
+    private var peerAt=0L
+    private var stableTicks=0
+    private var onHold=false
+    private val stable=app.getSharedPreferences("audio",0).getBoolean("stable",false)
+    private val connectivity=app.getSystemService(android.net.ConnectivityManager::class.java)
+    private val network=object:android.net.ConnectivityManager.NetworkCallback(){
+        private var previous:android.net.Network?=null
+        override fun onAvailable(current:android.net.Network){
+            val changed=previous!=null && previous!=current
+            previous=current
+            if(changed)queue{
+                if(s.phase=="live"||s.phase=="connecting"){
+                    if(s.phase=="connecting")retryAt=now()-14000
+                    schedule(0)
+                }
+            }
+        }
+    }
     private val worker=Executors.newSingleThreadScheduledExecutor()
     private val user=token()
     private val endpoint=BASE+"index.php"
     val camera=Camera(app){on->
-        queue { pending.add(JSONObject().put("camera",on)) }
+        queue { pending.add(JSONObject().put("camera",on));schedule(50) }
         app.update?.invoke()
     }
     private var ack=0L
@@ -33,7 +62,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     private var track:AudioTrack?=null
     private val pending=ArrayDeque<JSONObject>()
     private val stats=JSONObject()
-    private var startAt=0L
+    @Volatile private var startAt=0L
     private var retryAt=0L
     private var lastRemoteSdp=""
     private var remoteSinkAttached=false
@@ -48,11 +77,13 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     private fun queue(block:()->Unit){
         if(!closed) try { worker.execute { if(!closed) block() } } catch(_:RejectedExecutionException){}
     }
-    private fun api(op:String,msg:JSONObject?=null): JSONObject {
-        val data=JSONObject().put("id",user).put("op",op).put("ack",ack)
-            .put("msg",msg).put("stats",stats)
-        if(op=="join")data.put("code",s.code)
-        if(op!="create"&&op!="join")data.put("room",s.room)
+    private fun request(op:String)=JSONObject().put("id",user).put("op",op).put("ack",ack)
+        .put("stats",JSONObject(stats.toString())).apply{
+            if(op=="join")put("code",s.code)
+            if(op!="create"&&op!="join")put("room",s.room)
+        }
+    private fun api(data:JSONObject):JSONObject {
+        val op=data.getString("op")
         val c=URL(endpoint).openConnection() as HttpURLConnection
         val time=now()
         try {
@@ -73,7 +104,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
                 else -> throw java.io.IOException("HTTP $code")
             }
             val response=JSONObject(c.inputStream.bufferedReader().use {it.readText()})
-            stats.put("ping",now()-time)
+            response.put("elapsed",now()-time)
             return response
         } finally { c.disconnect() }
     }
@@ -81,7 +112,8 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     private fun fail(detail:String)=emit(s.copy(phase="ended",issue=detail))
     fun start()=queue {
         try {
-            val r=api(if(s.guest)"join" else "create")
+            val r=api(request(if(s.guest)"join" else "create"))
+            batched=r.optInt("version")>=3
             val room=r.optString("room")
             val code=if(s.guest)"" else r.optString("code")
             if(!room.matches(Regex("[a-f0-9]{48}"))||(!s.guest&&!code.matches(Regex("[0-9]{4}"))))
@@ -97,7 +129,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             }
             val adm=org.webrtc.audio.JavaAudioDeviceModule.builder(app)
                 .setAudioSource(android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                .setSamplesReadyCallback { samples -> if(!muted)app.meter.pcm(samples.data) }
+                .setSamplesReadyCallback { samples -> if(!muted){captureAt=now();app.meter.pcm(samples.data)} }
                 .setUseLowLatency(false).createAudioDeviceModule()
             val f=try {
                 PeerConnectionFactory.builder().setAudioDeviceModule(adm)
@@ -120,16 +152,24 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
                 track?.setEnabled(!muted)
             }
             val audio=p.addTrack(track,listOf("hey"))
+            audioSender=audio
             val audioParams=audio.parameters
-            audioParams.encodings.forEach { it.bitratePriority=4.0 }
+            audioParams.encodings.forEach { it.bitratePriority=4.0;it.maxBitrateBps=if(stable)24000 else 40000 }
             audio.setParameters(audioParams)
+            stats.put("target",if(stable)24 else 40)
             videoSender=camera.prepare(f,p)
             stats.put("mic",if(muted)0 else 1)
             emit(s.copy(phase=if(s.guest)"connecting" else "waiting"))
+            runCatching {connectivity.registerDefaultNetworkCallback(network)}
+            worker.scheduleWithFixedDelay({
+                if(!closed&&s.phase=="live")pc?.getStats(RTCStatsCollectorCallback { report -> queue { sample(report.statsMap) } })
+            },1,1,TimeUnit.SECONDS)
             poll()
         }catch(e:Exception){fail((e as? Failure)?.detail?:"Cannot start call. Check internet and the HTTPS server.")}
     }
     fun hold(value:Boolean)=queue {
+        onHold=value
+        lastReceive=now()
         pc?.setAudioPlayout(!value)
         pc?.setAudioRecording(!value)
     }
@@ -140,7 +180,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             muted=value
             track?.setEnabled(!value)
         }
-        queue { stats.put("mic",if(value)0 else 1) }
+        queue { stats.put("mic",if(value)0 else 1);micEnabledAt=now();schedule(150) }
     }
     private fun describe(offer:Boolean){
         val p=pc!!
@@ -150,17 +190,39 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
         SDP().also { p.setLocalDescription(it,desc) }.waitFor()
         pending.add(JSONObject().put("sdp",desc.description))
     }
-    private fun flush(){
-        while(pending.isNotEmpty()&&!closed){
-            api("send",pending.first())
-            pending.removeFirst()
+    private fun schedule(delay:Long){
+        if(closed||busy)return
+        nextPoll?.cancel(false)
+        nextPoll=worker.schedule({poll()},delay,TimeUnit.MILLISECONDS)
+    }
+    // Snapshot one outbound batch. HTTP never blocks the media worker during a call.
+    private fun poll(){
+        if(closed||busy)return
+        busy=true
+        val out=pending.take(12)
+        val data=request("poll")
+        val legacy=if(batched)emptyList() else out.map{request("send").put("msg",it)}
+        if(batched){
+            val batch=org.json.JSONArray()
+            out.forEachIndexed{i,m->batch.put(JSONObject().put("seq",accepted+i+1).put("msg",m))}
+            data.put("batch",batch)
+        }
+        http.execute {
+            val result=runCatching {
+                legacy.forEach {api(it)}
+                api(data)
+            }
+            queue{receive(result,out.size)}
         }
     }
-    private fun poll(){
-        if(closed)return
+    private fun receive(result:Result<JSONObject>,count:Int){
+        busy=false
         try{
-            flush()
-            val r=api("poll")
+            val r=result.getOrThrow()
+            if(batched && r.optLong("accepted",-1)!=accepted+count)throw java.io.IOException("Batch not acknowledged")
+            repeat(count){pending.removeFirst()}
+            accepted+=count
+            stats.put("ping",r.getLong("elapsed"))
             val p=pc!!
             if(r.getBoolean("ready")&&startAt==0L){
                 startAt=now();retryAt=startAt
@@ -193,9 +255,9 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
                 }
                 ack=pair.getLong(0)
             }
-            flush()
             failures=0
             val peer=r.optJSONObject("peer")?.takeIf{it.optInt("age")<14}?:JSONObject()
+            if(peer.has("mic"))peerAt=now()
             val duration=now()-startAt
             val problem=when{
                 s.phase!="connecting" -> ""
@@ -210,7 +272,6 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             if(s.guest && retry){
                 pending.add(JSONObject().put("restart",true))
                 retryAt=now()
-                flush()
             }
             // Only the creator offers. Coalesce simultaneous reports from both ends.
             if(!s.guest && (retry||restartRequested) && p.signalingState()==PeerConnection.SignalingState.STABLE){
@@ -220,18 +281,25 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
                     retryAt=lastRestart
                     p.restartIce()
                     describe(true)
-                    flush()
                 }
             }
-            if(s.phase=="live")adaptVideo(peer)
+            if(s.phase=="live"){
+                adaptVideo(peer)
+                adaptVoice(peer)
+            }
             emit(s.copy(mine=JSONObject(stats.toString()),other=peer,issue=problem))
-            if(s.phase=="live")p.getStats(RTCStatsCollectorCallback { report -> queue { sample(report.statsMap) } })
-        }catch(e:Failure){return fail(e.detail)}
-        catch(e:java.io.IOException){
+        }catch(e:Exception){
+            if(e is Failure && (e.detail.isEmpty()||e.detail=="Call access denied."||s.since==0L))return fail(e.detail)
             if(++failures>5&&s.phase!="live"&&(s.since==0L||now()-startAt>90000))return fail("Call server unreachable. Check your internet.")
-            emit(s.copy(issue="Call server unreachable. Retrying…",other=JSONObject()))
-        }catch(e:Exception){return fail("Could not exchange call details. Check the server and try again.")}
-        if(!closed)worker.schedule({poll()},if(s.phase=="live")2000L else 700L,TimeUnit.MILLISECONDS)
+            emit(s.copy(issue="Signaling unavailable. Retrying…",other=JSONObject()))
+        }
+        schedule(when{
+            failures>0 -> minOf(5000L,700L*failures)
+            pending.isNotEmpty() -> 50L
+            s.phase=="live" -> 2500L
+            s.phase=="waiting" -> 1100L
+            else -> 450L
+        })
     }
     // Lower outgoing video when the peer loses audio. Require sustained recovery.
     private fun adaptVideo(peer:JSONObject){
@@ -255,6 +323,49 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             }
         }
     }
+    // WebRTC controls actual bitrate and NetEq playout. Constrain only the ceiling.
+    private fun adaptVoice(peer:JSONObject){
+        val sender=audioSender?:return
+        if(!peer.has("mic")||peer.optInt("age")>6)return
+        val loss=peer.optDouble("loss",0.0)
+        val hidden=peer.optDouble("concealed",0.0)
+        val jitter=peer.optInt("jitter")
+        val strained=loss>=4 || hidden>=5 || jitter>=65 || stats.optInt("rtt")>380
+        stableTicks=if(loss<2 && hidden<2 && jitter<40 && !strained)stableTicks+1 else 0
+        val cap=when{
+            strained -> if(stable)18 else 22
+            stableTicks>=5 -> if(stable)24 else 40
+            else -> return
+        }
+        if(stats.optInt("target")==cap)return
+        runCatching{
+            val params=sender.parameters
+            params.encodings.forEach{it.maxBitrateBps=cap*1000}
+            if(sender.setParameters(params))stats.put("target",cap)
+        }
+    }
+    private fun monitor(){
+        val t=now()
+        if(onHold||s.phase!="live")return
+        val capturing=!muted && t-captureAt<1800
+        stats.put("capture",if(capturing)1 else 0)
+        if(!muted && !capturing && t-maxOf(micEnabledAt,captureAt,s.since)>4000 && (lastCaptureReset==0L||t-lastCaptureReset>20000)){
+            pc?.setAudioRecording(false)
+            pc?.setAudioRecording(true)
+            lastCaptureReset=t
+        }
+        // Never treat silence, a muted microphone or stale peer stats as a dead route.
+        val expected=t-peerAt<6500 && s.other.optInt("age",99)<6 &&
+            s.other.optInt("mic")==1 && s.other.optInt("up")>0
+        if(!expected)lastReceive=t
+        val stalled=expected && t-maxOf(lastReceive,s.since)>3500
+        stats.put("stalled",if(stalled)1 else 0)
+        if(stalled && (lastRecovery==0L || t-lastRecovery>18000)){
+            lastRecovery=t
+            if(s.guest)pending.add(JSONObject().put("restart",true)) else restartRequested=true
+            schedule(0)
+        }
+    }
     private fun sample(map:Map<String,RTCStats>){
         for((id,v) in map){
             fun n(k:String)=(v.members[k] as? Number)?.toDouble()?:0.0
@@ -269,6 +380,14 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             val incoming=v.type=="inbound-rtp"
             stats.put(if(incoming)"down" else "up",(8000*delta(if(incoming)"bytesReceived" else "bytesSent")/dt).toInt())
             if(incoming){
+                if(delta("packetsReceived")>0)lastReceive=now()
+                val samples=delta("totalSamplesReceived")
+                if(samples>0 && v.members.containsKey("concealedSamples"))
+                    stats.put("concealed",Math.round(1000*delta("concealedSamples")/samples).coerceIn(0L,1000L)/10.0)
+                else stats.remove("concealed")
+                val emitted=delta("jitterBufferEmittedCount")
+                if(emitted>0)stats.put("buffer",Math.round(1000*delta("jitterBufferDelay")/emitted))
+                else stats.remove("buffer")
                 stats.put("jitter",Math.round(n("jitter")*1000))
                 val lost=delta("packetsLost").coerceAtLeast(0.0)
                 val total=delta("packetsReceived")+lost
@@ -276,6 +395,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             }
         }
         prev=map
+        monitor()
     }
     override fun onConnectionChange(state:PeerConnection.PeerConnectionState)=queue {
         when(state){
@@ -288,6 +408,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     }
     override fun onIceCandidate(c:IceCandidate)=queue {
         pending.add(JSONObject().put("ice",c.sdp).put("mid",c.sdpMid).put("index",c.sdpMLineIndex))
+        if(failures==0)schedule(90)
     }
     override fun onSignalingChange(x:PeerConnection.SignalingState){}
     override fun onIceConnectionChange(x:PeerConnection.IceConnectionState){}
@@ -306,7 +427,10 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
         camera.stop()
         worker.execute {
             pc?.dispose();camera.dispose();track?.dispose();source?.dispose();factory?.dispose()
-            runCatching {api("leave")}
+            runCatching {connectivity.unregisterNetworkCallback(network)}
+            val leave=request("leave")
+            http.execute { runCatching {api(leave)} }
+            http.shutdown()
         }
         worker.shutdown()
     }

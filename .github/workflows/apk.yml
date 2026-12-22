@@ -63,11 +63,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="v2.1.${GITHUB_RUN_NUMBER}"
+          tag="v3.0.${GITHUB_RUN_NUMBER}"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" Hey-*.apk --clobber
           else
             gh release create "$tag" Hey-*.apk --target "$GITHUB_SHA" \
-              --title "Hey 2.1.$GITHUB_RUN_NUMBER" \
-              --notes "Two-sided ICE recovery, adaptive video limits and improved audio diagnostics. Update both phones. Install one APK on Android 8 or later. Choose arm64-v8a for 64-bit ARM, armeabi-v7a for 32-bit ARM, or Universal if unsure."
+              --title "Hey 3.0.$GITHUB_RUN_NUMBER" \
+              --notes "Smart and Stable audio, voice recovery and batched signaling. Deploy server/hey/index.php to public_html/hey first. Update both phones. Install one APK on Android 8 or later. Choose arm64-v8a for 64-bit ARM, armeabi-v7a for 32-bit ARM, or Universal if unsure."
           fi

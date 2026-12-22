@@ -25,7 +25,10 @@ sed -i 's/target?.onFrame(frame)/if(this === (org.webrtc.ContextUtils.getApplica
 # Exercise guest-requested ICE recovery and bandwidth protection in debug only.
 engine=app/src/main/java/ir/amirspel/hey/Engine.kt
 sed -i '/private var healthy=0/a\    private var injected=false' "$engine"
-sed -i '/val retry=s.phase/i\            if(s.guest && s.phase=="live" && !injected){injected=true;pending.add(JSONObject().put("restart",true))}' "$engine"
+# Simulate a four-second inbound gap while the peer reports an active sender.
+sed -i '/val expected=t-peerAt/i\        if(s.guest && !injected && t-s.since>5000){injected=true;lastReceive=t-4200;peerAt=t;s.other.put("mic",1).put("up",22).put("age",0)}' "$engine"
+sed -i '/lastRecovery=t$/a\            android.util.Log.i("HeyTest","Audio stall detected")' "$engine"
+sed -i '/^echo json_encode/i if($op==="poll" && $i===1 && !empty($p["batch"]) && !file_exists("/tmp/lost")){touch("/tmp/lost");failCall(503);}' server/hey/index.php
 sed -i '/lastRemoteSdp=d.description/i\                        if(lastRemoteSdp.isNotEmpty())android.util.Log.i("HeyTest","Restart negotiated")' "$engine"
 sed -i '/val loss=peer.optDouble/i\        if(s.guest && !limited && !stats.has("limited"))peer.put("loss",6.0)' "$engine"
 sed -i '/limited=poor/a\                android.util.Log.i("HeyTest","Video limited="+limited)' "$engine"
@@ -132,6 +135,8 @@ adb logcat -d -s HeyTest:I | grep -q "Remote frames decoded"
 adb logcat -d -s HeyTest:I | grep -q "Remote sink received frame"
 
 adb logcat -d -s HeyTest:I >checks/recovery.txt
+grep -q 'Audio stall detected' checks/recovery.txt
+grep -q '\[503\]' checks/server.log
 grep -q 'Restart negotiated' checks/recovery.txt
 grep -q 'Video limited=true' checks/recovery.txt
 grep -q 'System call active' checks/audio.txt

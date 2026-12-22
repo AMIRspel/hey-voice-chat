@@ -16,7 +16,7 @@ def api(person, op, status=200, **extra):
     return json.load(res)
 try:
     time.sleep(.4)
-    assert json.load(urllib.request.urlopen(url))['version']==2
+    assert json.load(urllib.request.urlopen(url))['version']==3
     first=api(host,'create')
     room,code=first['room'],first['code']
     assert re.fullmatch('[0-9]{4}',code) and not first['ready'] and first['ttl']==600
@@ -36,6 +36,12 @@ try:
     assert received == [[1,{'sdp':'sample'}],[2,{'ice':'candidate'}]]
     assert not api(friend,'poll',room=room,ack=2,stats={'up':24})['messages']
     assert api(host,'poll',room=room)['peer']['up']==24
+    batch=[{'seq':1,'msg':{'restart':True}},{'seq':2,'msg':{'ice':'retry'}}]
+    for _ in range(2):
+        assert api(host,'poll',room=room,batch=batch,stats={'concealed':2.4})['accepted']==2
+    result=api(friend,'poll',room=room)
+    assert len(result['messages'])==2 and result['peer']['concealed']==2.4
+    api(host,'poll',400,room=room,batch=[{'seq':4,'msg':{}}])
     api(host,'leave',410,room=room)
     api(friend,'poll',410,room=room)
     api(friend,'join',410,code=code)

@@ -158,6 +158,20 @@ class MainActivity: Activity() {
             row.setPadding(0,dp(14),0,dp(14))
             view.put(row)
         }
+        val prefs=getSharedPreferences("audio",0)
+        val mode=android.widget.Switch(this).apply{
+            setTextColor(ink)
+            textSize=16f
+            isChecked=prefs.getBoolean("stable",false)
+            fun label(){text=if(isChecked)"Audio · Stable" else "Audio · Smart"}
+            label()
+            setOnCheckedChangeListener{_,checked->
+                prefs.edit().putBoolean("stable",checked).apply()
+                label()
+            }
+        }
+        view.put(mode,-1,50)
+        view.put(text("Smart adapts automatically. Stable uses less data on weak connections. Applies to your next call.",14,false,dim).apply{gravity=Gravity.START})
         tip(R.drawable.ic_phone,"Create a call","Share the four digits privately. Only one person can join within 10 minutes.")
         tip(R.drawable.ic_keypad,"Join a call","Enter the code, including leading zeros. Tap the mic when you’re ready to talk.")
         tip(R.drawable.ic_video,"Your camera, your choice","Tap video to share your camera. Leaving Hey switches it off. Voice continues in the background.")
@@ -590,7 +604,8 @@ class MainActivity: Activity() {
         }
         content.put(cards)
         content.put(Space(this),-1,12)
-        val fields=listOf(Triple("Host ping","ping","ms"),Triple("Sending","up","kbps"),Triple("Receiving","down","kbps"),Triple("Packet loss","loss","%"))
+        val fields=listOf(Triple("Host ping","ping","ms"),Triple("Sending","up","kbps"),Triple("Receiving","down","kbps"),Triple("Packet loss","loss","%"),Triple("Jitter","jitter","ms"),
+            Triple("Buffered","buffer","ms"),Triple("Concealed","concealed","%"))
         val cells=fields.map{ (name,_,_)->
             val row=box(true)
             row.put(text(name,13,false,dim).apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL},0,42,1.3f)
@@ -616,11 +631,18 @@ class MainActivity: Activity() {
                     cells[j][i].text=if(d.has(key))d.optString(key)+" "+unit else "—"
                 }
             }
-            val jitter=s.mine.optInt("jitter",-1)
+            fun mic(d:org.json.JSONObject)=when{
+                d.optInt("mic",-1)==0 -> "Muted"
+                !d.has("capture") -> "—"
+                d.optInt("capture")==1 -> "Active"
+                else -> "Paused"
+            }
             hint.text=when{
                 s.mine.optBoolean("limited") && camera?.enabled==true -> "Video reduced to protect audio"
-                jitter>=0 -> "Incoming audio jitter · $jitter ms"
-                else -> "Measuring audio quality…"
+                s.mine.optInt("stalled")==1 -> "Restoring incoming audio…"
+                s.other.optInt("stalled")==1 -> "Friend is missing audio"
+                else -> "Mic · You: ${mic(s.mine)} / Friend: ${mic(s.other)}"
+
             }
         }
         refreshPanel?.invoke(app.state)
