@@ -616,7 +616,12 @@ class MainActivity: Activity() {
                     cells[j][i].text=if(d.has(key))d.optString(key)+" "+unit else "—"
                 }
             }
-            hint.text="Audio traffic updates during the call"
+            val jitter=s.mine.optInt("jitter",-1)
+            hint.text=when{
+                s.mine.optBoolean("limited") && camera?.enabled==true -> "Video reduced to protect audio"
+                jitter>=0 -> "Incoming audio jitter · $jitter ms"
+                else -> "Measuring audio quality…"
+            }
         }
         refreshPanel?.invoke(app.state)
         sheet(content)

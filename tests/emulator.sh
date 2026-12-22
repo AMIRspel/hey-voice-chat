@@ -22,6 +22,13 @@ sed -i '/^echo json_encode/i if($op==="poll" && $i===1 && ($p["stats"]["mic"]??n
 # Log decoded remote video in the debug-only test checkout.
 sed -i '/if(v.members\["kind"\]=="video"||/i\            if(v.type=="inbound-rtp" && n("framesDecoded")>0) android.util.Log.i("HeyTest","Remote frames decoded")' app/src/main/java/ir/amirspel/hey/Engine.kt
 sed -i 's/target?.onFrame(frame)/if(this === (org.webrtc.ContextUtils.getApplicationContext() as Hey).remote) android.util.Log.i("HeyTest","Remote sink received frame");target?.onFrame(frame)/' app/src/main/java/ir/amirspel/hey/Camera.kt
+# Exercise guest-requested ICE recovery and bandwidth protection in debug only.
+engine=app/src/main/java/ir/amirspel/hey/Engine.kt
+sed -i '/private var healthy=0/a\    private var injected=false' "$engine"
+sed -i '/val retry=s.phase/i\            if(s.guest && s.phase=="live" && !injected){injected=true;pending.add(JSONObject().put("restart",true))}' "$engine"
+sed -i '/lastRemoteSdp=d.description/i\                        if(lastRemoteSdp.isNotEmpty())android.util.Log.i("HeyTest","Restart negotiated")' "$engine"
+sed -i '/val loss=peer.optDouble/i\        if(s.guest && !limited && !stats.has("limited"))peer.put("loss",6.0)' "$engine"
+sed -i '/limited=poor/a\                android.util.Log.i("HeyTest","Video limited="+limited)' "$engine"
 php -S 127.0.0.1:8123 -t server >checks/server.log 2>&1 &
 # Only the guest owns a Telecom call. Both processes run on the same virtual phone.
 service=app/src/main/java/ir/amirspel/hey/VoiceService.kt
@@ -124,6 +131,9 @@ grep -q '\[410\]' checks/server.log
 adb logcat -d -s HeyTest:I | grep -q "Remote frames decoded"
 adb logcat -d -s HeyTest:I | grep -q "Remote sink received frame"
 
+adb logcat -d -s HeyTest:I >checks/recovery.txt
+grep -q 'Restart negotiated' checks/recovery.txt
+grep -q 'Video limited=true' checks/recovery.txt
 grep -q 'System call active' checks/audio.txt
 grep -q 'isForeground=true' checks/locked-service.txt
 python3 - <<'END'

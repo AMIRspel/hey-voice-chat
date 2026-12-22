@@ -35,6 +35,13 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
     private val stats=JSONObject()
     private var startAt=0L
     private var retryAt=0L
+    private var lastRemoteSdp=""
+    private var remoteSinkAttached=false
+    private var restartRequested=false
+    private var lastRestart=0L
+    private var videoSender:RtpSender?=null
+    private var limited=false
+    private var healthy=0
     private var failures=0
     private var prev=mapOf<String,RTCStats>()
     @Volatile private var closed=false
@@ -91,7 +98,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             val adm=org.webrtc.audio.JavaAudioDeviceModule.builder(app)
                 .setAudioSource(android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setSamplesReadyCallback { samples -> if(!muted)app.meter.pcm(samples.data) }
-                .setUseLowLatency(true).createAudioDeviceModule()
+                .setUseLowLatency(false).createAudioDeviceModule()
             val f=try {
                 PeerConnectionFactory.builder().setAudioDeviceModule(adm)
                     .setVideoEncoderFactory(DefaultVideoEncoderFactory(app.egl.eglBaseContext,true,true))
@@ -116,7 +123,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             val audioParams=audio.parameters
             audioParams.encodings.forEach { it.bitratePriority=4.0 }
             audio.setParameters(audioParams)
-            camera.prepare(f,p)
+            videoSender=camera.prepare(f,p)
             stats.put("mic",if(muted)0 else 1)
             emit(s.copy(phase=if(s.guest)"connecting" else "waiting"))
             poll()
@@ -164,16 +171,22 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             for(i in 0 until messages.length()){
                 val pair=messages.getJSONArray(i)
                 val msg=pair.getJSONObject(1)
-                if(msg.has("camera")){
+                if(msg.optBoolean("restart")&&!s.guest){
+                    restartRequested=true
+                }else if(msg.has("camera")){
                     emit(s.copy(remoteVideo=msg.optBoolean("camera")))
                 }else if(msg.has("sdp")){
                     val type=if(s.guest)SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
                     val d=SessionDescription(type,msg.getString("sdp"))
-                    if(p.remoteDescription?.description!=d.description){
+                    if(lastRemoteSdp!=d.description){
                         SDP().also{p.setRemoteDescription(it,d)}.waitFor()
                         if(s.guest)describe(false)
+                        lastRemoteSdp=d.description
                         // Keep the receiver owned by the connection, beyond the transient onTrack callback.
-                        p.receivers.mapNotNull { it.track() as? VideoTrack }.firstOrNull()?.addSink(app.remote)
+                        if(!remoteSinkAttached)p.receivers.mapNotNull { it.track() as? VideoTrack }.firstOrNull()?.let {
+                            it.addSink(app.remote)
+                            remoteSinkAttached=true
+                        }
                     }
                 }else if(msg.has("ice")){
                     p.addIceCandidate(IceCandidate(msg.optString("mid"),msg.getInt("index"),msg.getString("ice")))
@@ -185,23 +198,62 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             val peer=r.optJSONObject("peer")?.takeIf{it.optInt("age")<14}?:JSONObject()
             val duration=now()-startAt
             val problem=when{
-                s.phase!="connecting"||duration<7000 -> ""
+                s.phase!="connecting" -> ""
+                s.since!=0L && duration<7000 -> "Restoring your audio connection…"
+                duration<7000 -> ""
                 !peer.has("mic") -> "Your friend stopped updating. Check their connection."
                 p.remoteDescription==null -> "Still waiting for your friend’s connection details."
                 else -> "No working audio route yet. Try another network or configure TURN."
             }
-            if(s.phase=="connecting"&&duration>60000)return fail(problem)
-            if(!s.guest&&s.phase=="connecting"&&now()-retryAt>14000&&p.signalingState()==PeerConnection.SignalingState.STABLE){
-                retryAt=now();p.restartIce();describe(true)
+            if(startAt!=0L&&s.phase=="connecting"&&duration>90000)return fail(problem)
+            val retry=s.phase=="connecting" && startAt!=0L && now()-retryAt>14000
+            if(s.guest && retry){
+                pending.add(JSONObject().put("restart",true))
+                retryAt=now()
+                flush()
             }
+            // Only the creator offers. Coalesce simultaneous reports from both ends.
+            if(!s.guest && (retry||restartRequested) && p.signalingState()==PeerConnection.SignalingState.STABLE){
+                restartRequested=false
+                if(lastRestart==0L || now()-lastRestart>=9000){
+                    lastRestart=now()
+                    retryAt=lastRestart
+                    p.restartIce()
+                    describe(true)
+                    flush()
+                }
+            }
+            if(s.phase=="live")adaptVideo(peer)
             emit(s.copy(mine=JSONObject(stats.toString()),other=peer,issue=problem))
             if(s.phase=="live")p.getStats(RTCStatsCollectorCallback { report -> queue { sample(report.statsMap) } })
         }catch(e:Failure){return fail(e.detail)}
         catch(e:java.io.IOException){
-            if(++failures>5&&s.phase!="live")return fail("Call server unreachable. Check your internet.")
+            if(++failures>5&&s.phase!="live"&&(s.since==0L||now()-startAt>90000))return fail("Call server unreachable. Check your internet.")
             emit(s.copy(issue="Call server unreachable. Retrying…",other=JSONObject()))
         }catch(e:Exception){return fail("Could not exchange call details. Check the server and try again.")}
         if(!closed)worker.schedule({poll()},if(s.phase=="live")2000L else 700L,TimeUnit.MILLISECONDS)
+    }
+    // Lower outgoing video when the peer loses audio. Require sustained recovery.
+    private fun adaptVideo(peer:JSONObject){
+        val sender=videoSender?:return
+        val loss=peer.optDouble("loss",0.0)
+        val rtt=stats.optInt("rtt")
+        val jitter=stats.optInt("jitter")
+        val poor=loss>=3 || rtt>=350 || jitter>=65
+        healthy=if(loss<1 && rtt in 1..220 && jitter<35 && peer.has("mic"))healthy+1 else 0
+        if((limited && healthy<5)||(!limited && !poor))return
+        runCatching {
+            val params=sender.parameters
+            params.encodings.forEach{
+                it.maxBitrateBps=if(poor)320000 else 2500000
+                it.maxFramerate=if(poor)15 else 30
+                it.scaleResolutionDownBy=if(poor)2.0 else 1.0
+            }
+            if(sender.setParameters(params)){
+                limited=poor
+                stats.put("limited",limited)
+            }
+        }
     }
     private fun sample(map:Map<String,RTCStats>){
         for((id,v) in map){
@@ -217,6 +269,7 @@ class Engine(private val app:Hey,private var s:State, val update:(State)->Unit):
             val incoming=v.type=="inbound-rtp"
             stats.put(if(incoming)"down" else "up",(8000*delta(if(incoming)"bytesReceived" else "bytesSent")/dt).toInt())
             if(incoming){
+                stats.put("jitter",Math.round(n("jitter")*1000))
                 val lost=delta("packetsLost").coerceAtLeast(0.0)
                 val total=delta("packetsReceived")+lost
                 if(total>0)stats.put("loss",Math.round(1000*lost/total)/10.0) else stats.remove("loss")
